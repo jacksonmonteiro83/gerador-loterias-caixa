@@ -170,6 +170,9 @@ def normalizar_resposta(payload: dict, loteria: str) -> dict | None:
     except (TypeError, ValueError):
         logger.debug("Dezenas inválidas no concurso %s de %s", concurso, chave)
         return None
+    if chave == "dupla-sena" and len(dezenas) >= 12:
+        # a API junta os dois sorteios (6 + 6); o histórico guarda só o 1º
+        dezenas = dezenas[:6]
     if not _eh_posicional(chave):
         dezenas = sorted(set(normalizar_dezenas(chave, dezenas)))
 

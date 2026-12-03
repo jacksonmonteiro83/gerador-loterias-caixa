@@ -10,7 +10,7 @@ from typing import Any, Sequence
 
 from ..core.models import LotterySpec
 
-__all__ = ["validar_historico"]
+__all__ = ["validar_historico", "filtrar_validos"]
 
 
 def validar_historico(
@@ -76,3 +76,21 @@ def validar_historico(
         "faltantes": faltantes,
         "completo": bool(numeros) and primeiro == 1 and faltantes == 0,
     }
+
+
+def filtrar_validos(
+    spec: LotterySpec, registros: Sequence[dict], sorteadas: int | None = None
+) -> tuple[list[dict], list[dict]]:
+    """Separa registros estruturalmente válidos dos inválidos (tamanho, faixa, repetição).
+
+    Os inválidos não devem ser persistidos: assim o concurso é buscado de novo
+    na próxima execução, em vez de bloquear a publicação das demais modalidades.
+    """
+    validos: list[dict] = []
+    descartados: list[dict] = []
+    for r in registros:
+        if validar_historico(spec, [r], sorteadas)["erros"]:
+            descartados.append(r)
+        else:
+            validos.append(r)
+    return validos, descartados

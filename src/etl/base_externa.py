@@ -57,6 +57,8 @@ def converter(chave: str, bruto: dict[str, Any]) -> list[dict]:
         if not isinstance(item, dict) or not item.get("dezenas"):
             continue
         z = [int(v) for v in item["dezenas"]]
+        if chave == "dupla-sena" and len(z) >= 12:
+            z = z[:6]
         z = normalizar_dezenas(chave, z)
         if not posicional:
             z = sorted(z)

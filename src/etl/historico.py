@@ -162,8 +162,19 @@ def exportar(
         # concursos só presentes no arquivo (banco parcial) são mantidos
         for n, item in anteriores.items():
             registros.setdefault(n, item)
-        gravar(key, list(registros.values()), diretorio)
-        totais[key] = len(registros)
+        from ..loterias import get_loteria
+        from .planilha import SORTEADAS
+        from .validacao import filtrar_validos
+
+        validos, descartados = filtrar_validos(
+            get_loteria(key).spec, list(registros.values()), SORTEADAS.get(key)
+        )
+        for r in descartados:
+            logging.getLogger(__name__).warning(
+                "%s: concurso %s descartado (dezenas inválidas: %s)", key, r["n"], r["z"]
+            )
+        gravar(key, validos, diretorio)
+        totais[key] = len(validos)
     return totais
 
 

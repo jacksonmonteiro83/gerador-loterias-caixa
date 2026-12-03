@@ -30,7 +30,7 @@ if str(RAIZ) not in sys.path:
 
 from src.core import auditoria, scoring  # noqa: E402
 from src.etl import historico as historico_repo  # noqa: E402
-from src.etl.validacao import validar_historico  # noqa: E402
+from src.etl.validacao import filtrar_validos, validar_historico  # noqa: E402
 from src.loterias.registry import get_loteria  # noqa: E402
 from src.utils import db  # noqa: E402
 
@@ -207,6 +207,9 @@ def exportar(
         registros = _carregar_registros(chave, caminho_db, diretorio_historico)
         registros.sort(key=lambda r: r["n"])
         spec = get_loteria(chave).spec
+        registros, ruins = filtrar_validos(spec, registros, info["sorteadas"])
+        for r in ruins:
+            print(f"::warning::{chave}: concurso {r['n']} ignorado (dezenas inválidas)")
         validacao = validar_historico(spec, registros, sorteadas=info["sorteadas"])
         for erro in validacao["erros"]:
             erros_fatais.append(f"{chave}: {erro}")
