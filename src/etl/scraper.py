@@ -31,7 +31,8 @@ USER_AGENT = (
 )
 HEADERS: dict[str, str] = {
     "User-Agent": USER_AGENT,
-    "Accept": "application/json",
+    "Accept": "application/json, text/plain, */*",
+    "Referer": "https://loterias.caixa.gov.br/",
 }
 TIMEOUT = 15
 MAX_TENTATIVAS = 3
@@ -216,16 +217,18 @@ def _urls(slug: str, numero: int | None) -> list[str]:
     modalidade e evita três tentativas inúteis por concurso.
     """
     caixa = f"{BASE_CAIXA}/{slug}"
+    caixa3 = caixa.replace("servicebus2.", "servicebus3.", 1)
     espelho = f"{BASE_FALLBACK}/{slug}"
     if _chave_loteria(slug) == "super-sete":
         if numero is None:
-            return [espelho, caixa]
-        return [f"{espelho}/{numero}", espelho, f"{caixa}/{numero}"]
+            return [espelho, caixa3, caixa]
+        return [f"{espelho}/{numero}", espelho, f"{caixa3}/{numero}", f"{caixa}/{numero}"]
     guidi = f"{BASE_FALLBACK2}/{slug}"
     if numero is None:
-        return [caixa, espelho, f"{guidi}/ultimo"]
+        return [caixa, caixa3, espelho, f"{guidi}/ultimo"]
     return [
         f"{caixa}/{numero}",
+        f"{caixa3}/{numero}",
         f"{espelho}/{numero}",
         espelho,
         f"{guidi}/{numero}",

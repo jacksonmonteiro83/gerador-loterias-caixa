@@ -136,7 +136,7 @@ def test_buscar_concurso_usa_headers_e_timeout():
     )
     assert kwargs["timeout"] == 15
     assert "Mozilla" in kwargs["headers"]["User-Agent"]
-    assert kwargs["headers"]["Accept"] == "application/json"
+    assert "application/json" in kwargs["headers"]["Accept"]
     assert "verify" not in kwargs
 
 
@@ -154,13 +154,13 @@ def test_buscar_concurso_faz_retry_com_backoff(monkeypatch):
 
 def test_buscar_concurso_cai_para_endpoint_alternativo():
     sessao = SessaoFalsa(
-        [RespostaFalsa(404), RespostaFalsa(200, PAYLOAD_MEGA)]
+        [RespostaFalsa(404), RespostaFalsa(404), RespostaFalsa(200, PAYLOAD_MEGA)]
     )
 
     registro = scraper.buscar_concurso("mega-sena", 2631, session=sessao)
 
     assert registro is not None
-    assert "herokuapp.com" in sessao.chamadas[1][0]
+    assert "herokuapp.com" in sessao.chamadas[2][0]
 
 
 def test_buscar_concurso_sem_numero_usa_ultimo_da_lista():
@@ -168,13 +168,13 @@ def test_buscar_concurso_sem_numero_usa_ultimo_da_lista():
         {"numero": 1, "listaDezenas": ["1", "2", "3", "4", "5", "6"]},
         {"numero": 2, "listaDezenas": ["6", "5", "4", "3", "2", "1"]},
     ]
-    sessao = SessaoFalsa([RespostaFalsa(404), RespostaFalsa(200, lista)])
+    sessao = SessaoFalsa([RespostaFalsa(404), RespostaFalsa(404), RespostaFalsa(200, lista)])
 
     registro = scraper.buscar_concurso("mega-sena", None, session=sessao)
 
     assert registro is not None
     assert registro["concurso"] == 2
-    assert sessao.chamadas[1][0] == (
+    assert sessao.chamadas[2][0] == (
         "https://loteriascaixa-api.herokuapp.com/api/megasena"
     )
 
@@ -206,7 +206,7 @@ def test_super_sete_usa_endpoint_espelho_primeiro():
 
 def test_buscar_concurso_retorna_none_quando_tudo_falha():
     sessao = SessaoFalsa(
-        [RespostaFalsa(404) for _ in range(6)]
+        [RespostaFalsa(404) for _ in range(8)]
     )
     assert scraper.buscar_concurso("mega-sena", 1, session=sessao) is None
 
