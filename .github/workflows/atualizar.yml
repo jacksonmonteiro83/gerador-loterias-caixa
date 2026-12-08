@@ -58,8 +58,12 @@ jobs:
               python main.py --atualizar 2>&1 | tee /tmp/atualizar.log
             fi
             grep -q "HTTP 403" /tmp/atualizar.log || break
-            [[ $i -lt 4 ]] && { echo "Caixa respondeu 403; aguardando antes da tentativa $((i+1))."; sleep $((i * 150)); }
+            if [[ $i -lt 4 ]]; then
+              echo "Caixa respondeu 403; aguardando antes da tentativa $((i+1))."
+              sleep $((i * 150))
+            fi
           done
+          true
       - name: Validar e reexportar dashboard
         # falha (exit 3) se houver dezena fora da faixa, duplicata ou tamanho errado
         run: python scripts/export_dashboard.py
