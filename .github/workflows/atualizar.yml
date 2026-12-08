@@ -4,6 +4,8 @@ on:
   schedule:
     # 06:00 UTC = 03:00 horário de Brasília
     - cron: "0 6 * * *"
+    # 15:00 UTC = 12:00 de Brasília: segunda chance se a Caixa bloqueou (HTTP 403) a rodada da madrugada
+    - cron: "0 15 * * *"
   workflow_dispatch:
     inputs:
       completo:
@@ -47,11 +49,17 @@ jobs:
         # o SQLite nasce vazio a cada execução; o histórico acumulado vem de
         # data/historico/*.jsonl e só o que falta é baixado
         run: |
-          if [[ "${{ inputs.completo }}" == "true" ]]; then
-            python main.py --atualizar --completo
-          else
-            python main.py --atualizar
-          fi
+          # a Caixa às vezes bloqueia (HTTP 403) o IP do runner por alguns minutos:
+          # repete com espera; a atualização é incremental, então repetir é seguro
+          for i in 1 2 3 4; do
+            if [[ "${{ inputs.completo }}" == "true" ]]; then
+              python main.py --atualizar --completo 2>&1 | tee /tmp/atualizar.log
+            else
+              python main.py --atualizar 2>&1 | tee /tmp/atualizar.log
+            fi
+            grep -q "HTTP 403" /tmp/atualizar.log || break
+            [[ $i -lt 4 ]] && { echo "Caixa respondeu 403; aguardando antes da tentativa $((i+1))."; sleep $((i * 150)); }
+          done
       - name: Validar e reexportar dashboard
         # falha (exit 3) se houver dezena fora da faixa, duplicata ou tamanho errado
         run: python scripts/export_dashboard.py
