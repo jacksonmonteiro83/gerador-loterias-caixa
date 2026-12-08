@@ -616,6 +616,9 @@ def montar_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     _utf8()
+    import logging
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     args = montar_parser().parse_args(argv)
     if args.jogos < 1:
         print("erro: --jogos deve ser >= 1")

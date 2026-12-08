@@ -235,13 +235,13 @@ def _get_json(session: requests.Session, url: str) -> Any:
         try:
             resposta = session.get(url, headers=HEADERS, timeout=TIMEOUT)
         except requests.RequestException as exc:
-            logger.debug("Falha de rede em %s (tentativa %d): %s", url, tentativa + 1, exc)
+            logger.warning("Falha de rede em %s (tentativa %d): %s", url, tentativa + 1, exc)
         else:
             if resposta.status_code == 200:
                 try:
                     return resposta.json()
                 except ValueError as exc:
-                    logger.debug("JSON inválido em %s: %s", url, exc)
+                    logger.warning("JSON inválido em %s: %s", url, exc)
             elif resposta.status_code in (429, 500, 502, 503, 504):
                 logger.debug(
                     "HTTP %s em %s (tentativa %d)",
@@ -250,7 +250,7 @@ def _get_json(session: requests.Session, url: str) -> Any:
                     tentativa + 1,
                 )
             else:
-                logger.debug("HTTP %s em %s; endpoint descartado", resposta.status_code, url)
+                logger.warning("HTTP %s em %s; endpoint descartado", resposta.status_code, url)
                 return None
 
         if tentativa < MAX_TENTATIVAS - 1:
