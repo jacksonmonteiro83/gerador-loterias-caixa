@@ -37,6 +37,7 @@ TIMEOUT = 15
 MAX_TENTATIVAS = 3
 BASE_CAIXA = "https://servicebus2.caixa.gov.br/portaldeloterias/api"
 BASE_FALLBACK = "https://loteriascaixa-api.herokuapp.com/api"
+BASE_FALLBACK2 = "https://api.guidi.dev.br/loteria"
 
 _LOTERIAS_POSICIONAIS = frozenset({"super-sete", "supersete", "super sete"})
 
@@ -220,12 +221,14 @@ def _urls(slug: str, numero: int | None) -> list[str]:
         if numero is None:
             return [espelho, caixa]
         return [f"{espelho}/{numero}", espelho, f"{caixa}/{numero}"]
+    guidi = f"{BASE_FALLBACK2}/{slug}"
     if numero is None:
-        return [caixa, espelho]
+        return [caixa, espelho, f"{guidi}/ultimo"]
     return [
         f"{caixa}/{numero}",
         f"{espelho}/{numero}",
         espelho,
+        f"{guidi}/{numero}",
     ]
 
 

@@ -206,7 +206,7 @@ def test_super_sete_usa_endpoint_espelho_primeiro():
 
 def test_buscar_concurso_retorna_none_quando_tudo_falha():
     sessao = SessaoFalsa(
-        [RespostaFalsa(404), RespostaFalsa(404), RespostaFalsa(404)]
+        [RespostaFalsa(404) for _ in range(6)]
     )
     assert scraper.buscar_concurso("mega-sena", 1, session=sessao) is None
 
