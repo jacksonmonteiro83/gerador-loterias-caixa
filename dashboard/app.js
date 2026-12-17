@@ -8,6 +8,7 @@
   "use strict";
 
   const G = window.Gerador;
+  const C = window.Conferencia;
   const NS = "http://www.w3.org/2000/svg";
 
   /* ---------- utilidades ---------- */
@@ -46,7 +47,21 @@
   const rotuloBola = (v, posicional) => (posicional ? String(v) : String(v).padStart(2, "0"));
   const limpar = (no) => { no.replaceChildren(); return no; };
 
-  const estado = { indice: null, cache: new Map(), atual: null, dados: null, metrica: "freq", token: 0, ultimosJogos: [] };
+  const CACHE_CONFERENCIA_MS = 10 * 60 * 1000;
+  const estado = {
+    indice: null,
+    cache: new Map(),
+    cacheBase: new Map(),
+    conferencias: new Map(),
+    atual: null,
+    dados: null,
+    metrica: "freq",
+    token: 0,
+    ultimosJogos: [],
+    painelAberto: false,
+    buscandoOnline: false,
+    feedbackConferencia: null,
+  };
 
   /* ---------- carregamento ---------- */
 
@@ -91,9 +106,35 @@
     abrir(indice.loterias[inicial] ? inicial : Object.keys(indice.loterias)[0]);
   }
 
+  function diagnosticoParaTab(chave) {
+    if (!C || !estado.indice || !estado.indice.loterias[chave]) return null;
+    const meta = estado.indice.loterias[chave];
+    const extras = C.carregarExtrasLocais(chave, meta.ultimo && meta.ultimo.n);
+    const ultimo = extras.length
+      ? { n: extras[extras.length - 1].n, d: extras[extras.length - 1].d || (meta.ultimo && meta.ultimo.d) }
+      : meta.ultimo;
+    const cache = estado.conferencias.get(chave);
+    return C.avaliarAtualizacao(
+      { chave, ...meta, ultimo },
+      cache ? { remoto: { ultimo: cache.ultimoRemoto, proximo: cache.proximoRemoto }, verificadoOnline: cache.ok } : {},
+    );
+  }
+
+  function atualizarAlertaTab(chave, diag) {
+    const botao = $(`#tab-${chave}`);
+    if (!botao) return;
+    const antigo = botao.querySelector(".tab-alerta");
+    if (antigo) antigo.remove();
+    if (diag && diag.status === "defasado") {
+      botao.append(el("span", { class: "tab-alerta", title: diag.mensagem, "aria-label": "defasado" }));
+    }
+  }
+
   async function abrir(chave) {
     const token = ++estado.token;
     estado.atual = chave;
+    estado.painelAberto = false;
+    estado.feedbackConferencia = null;
     for (const b of $("#tabs").querySelectorAll("button")) {
       const ativo = b.dataset.chave === chave;
       b.setAttribute("aria-selected", ativo ? "true" : "false");
@@ -104,13 +145,13 @@
     $("#painel").setAttribute("aria-busy", "true");
     $("#painel").setAttribute("aria-labelledby", `tab-${chave}`);
 
-    let dados = estado.cache.get(chave);
-    if (!dados) {
+    let dadosBase = estado.cacheBase.get(chave);
+    if (!dadosBase) {
       mostrarEstado(`Carregando ${meta.nome}…`);
       try {
         const versao = meta.ultimo && meta.ultimo.n ? `?v=${meta.ultimo.n}-${estado.indice.gerado_em}` : "";
-        dados = await buscarJSON(`${meta.arquivo}${versao}`);
-        estado.cache.set(chave, dados);
+        dadosBase = await buscarJSON(`${meta.arquivo}${versao}`);
+        estado.cacheBase.set(chave, dadosBase);
       } catch (erro) {
         if (token !== estado.token) return;
         mostrarEstado(`Não foi possível carregar ${meta.nome} (${erro.message}).`, { erro: true, tentar: () => abrir(chave) });
@@ -118,21 +159,28 @@
       }
     }
     if (token !== estado.token) return; // o usuário já trocou de modalidade
+    const extras = C ? C.carregarExtrasLocais(chave, dadosBase.ultimo && dadosBase.ultimo.n) : [];
+    const dados = C && extras.length ? C.aplicarConcursosExtras(dadosBase, extras) : dadosBase;
+    estado.cache.set(chave, dados);
     estado.dados = dados;
     mostrarEstado("");
     renderizar(dados);
     $("#painel").setAttribute("aria-busy", "false");
+    if (C) conferirOnline(chave, { silencioso: true });
   }
 
   function montarTabs() {
     const nav = limpar($("#tabs"));
     const chaves = Object.keys(estado.indice.loterias);
     for (const chave of chaves) {
+      const diag = diagnosticoParaTab(chave);
       const botao = el("button", {
         type: "button", role: "tab", id: `tab-${chave}`, "data-chave": chave,
         "aria-controls": "painel", "aria-selected": "false", tabindex: "-1",
-        text: estado.indice.loterias[chave].nome,
-      });
+      }, el("span", { text: estado.indice.loterias[chave].nome }));
+      if (diag && diag.status === "defasado") {
+        botao.append(el("span", { class: "tab-alerta", title: diag.mensagem, "aria-label": "defasado" }));
+      }
       botao.addEventListener("click", () => abrir(chave));
       botao.addEventListener("keydown", (ev) => {
         const i = chaves.indexOf(chave);
@@ -166,6 +214,10 @@
     });
     $("#form-gerador").addEventListener("submit", (ev) => { ev.preventDefault(); gerarJogos(); });
     $("#copiar").addEventListener("click", copiarJogos);
+    $("#btn-conferir").addEventListener("click", () => {
+      estado.painelAberto = !estado.painelAberto;
+      if (estado.dados) renderConferencia(estado.dados);
+    });
   }
 
   /* ---------- gráficos SVG ---------- */
@@ -302,6 +354,7 @@
     renderAvisos(d);
     if (d.vazio) { renderVazio(d); return; }
     renderHero(d);
+    renderConferencia(d);
     renderStats(d);
     const v = visaoUltimos(d);
     desenharFrequencia(v);
@@ -328,6 +381,7 @@
     }
     $("#ultimo-numero").textContent = "—";
     $("#ultimo-data").textContent = "sem dados";
+    renderConferencia(d);
     mostrarEstado(`Ainda não há histórico de ${d.nome}.`);
   }
 
@@ -355,6 +409,330 @@
     $("#ultimo-data").textContent = fmtData(u.d);
     const bolas = limpar($("#ultimo-bolas"));
     for (const v of u.z) bolas.append(el("span", { class: `bola${d.posicional ? " azul" : ""}`, text: rotuloBola(v, d.posicional) }));
+  }
+
+  function diagnosticoAtual(d) {
+    if (!C) return null;
+    const confCache = estado.conferencias.get(d.chave);
+    const temRemoto = confCache && (confCache.ultimoRemoto || confCache.proximoRemoto);
+    return C.avaliarAtualizacao(d, {
+      remoto: temRemoto ? { ultimo: confCache.ultimoRemoto, proximo: confCache.proximoRemoto } : null,
+      verificadoOnline: Boolean(confCache && confCache.ok),
+      fonteOnline: confCache && confCache.fontes && confCache.fontes.length ? confCache.fontes.join(", ") : null,
+    });
+  }
+
+  function aplicarNovosConcursos(chave, novos) {
+    if (!C || !Array.isArray(novos) || !novos.length) return 0;
+    const dadosBase = estado.cacheBase.get(chave);
+    if (!dadosBase) return 0;
+    const baseN = dadosBase.ultimo && dadosBase.ultimo.n ? dadosBase.ultimo.n : 0;
+    const atuais = C.carregarExtrasLocais(chave, baseN);
+    const porN = new Map();
+    for (const item of [...atuais, ...novos]) {
+      if (item && Number(item.n) > baseN) porN.set(Number(item.n), item);
+    }
+    const mesclados = [...porN.keys()].sort((a, b) => a - b).map((n) => porN.get(n));
+    C.salvarExtrasLocais(chave, mesclados);
+    const atualizado = C.aplicarConcursosExtras(dadosBase, mesclados);
+    estado.cache.set(chave, atualizado);
+    const confCache = estado.conferencias.get(chave);
+    const diag = C.avaliarAtualizacao(atualizado, confCache ? {
+      remoto: { ultimo: confCache.ultimoRemoto, proximo: confCache.proximoRemoto },
+      verificadoOnline: confCache.ok,
+      fonteOnline: confCache.fontes && confCache.fontes.join(", "),
+    } : {});
+    atualizarAlertaTab(chave, diag);
+    if (estado.atual === chave) {
+      estado.dados = atualizado;
+      renderizar(atualizado);
+    }
+    return mesclados.length;
+  }
+
+  function restaurarBase(chave) {
+    if (!C) return;
+    C.limparExtrasLocais(chave);
+    const dadosBase = estado.cacheBase.get(chave);
+    if (!dadosBase) return;
+    estado.cache.set(chave, dadosBase);
+    estado.feedbackConferencia = { tipo: "ok", texto: "Base publicada restaurada." };
+    const diag = diagnosticoAtual(dadosBase);
+    atualizarAlertaTab(chave, diag);
+    if (estado.atual === chave) {
+      estado.dados = dadosBase;
+      renderizar(dadosBase);
+    }
+  }
+
+  async function conferirOnline(chave, { silencioso = false, forcarNoticias = false } = {}) {
+    if (!C) return;
+    const dadosAlvo = estado.atual === chave ? estado.dados : estado.cache.get(chave);
+    if (!dadosAlvo || dadosAlvo.vazio) return;
+    const cacheExistente = estado.conferencias.get(chave);
+    if (silencioso && cacheExistente && Date.now() - cacheExistente.ts < CACHE_CONFERENCIA_MS) {
+      if (estado.atual === chave) renderConferencia(estado.dados);
+      return;
+    }
+
+    if (!silencioso) {
+      estado.buscandoOnline = true;
+      estado.feedbackConferencia = null;
+      if (estado.atual === chave) renderConferencia(estado.dados);
+    }
+
+    let res = null;
+    try {
+      res = await C.consultarFontesOnline(dadosAlvo, { forcarNoticias });
+      estado.conferencias.set(chave, { ...res, ts: Date.now() });
+      atualizarAlertaTab(chave, res.diag);
+    } catch (_) {
+      res = null;
+    } finally {
+      if (!silencioso) estado.buscandoOnline = false;
+    }
+
+    const novos = (res && res.novosConcursos ? res.novosConcursos : []).filter(
+      (c) => c.n > (dadosAlvo.ultimo && dadosAlvo.ultimo.n ? dadosAlvo.ultimo.n : 0),
+    );
+
+    if (!silencioso) {
+      if (novos.length) {
+        estado.feedbackConferencia = {
+          tipo: "ok",
+          texto: `${novos.length} concurso(s) atualizado(s) via ${res.fontes.join(", ")}!`,
+        };
+        aplicarNovosConcursos(chave, novos);
+        return;
+      }
+      if (res && res.diag && res.diag.status === "atualizado") {
+        estado.feedbackConferencia = {
+          tipo: "ok",
+          texto: `Conferido online (${res.fontes.join(", ") || "calendário oficial"}): nenhum sorteio pendente.`,
+        };
+      } else if (res && res.diag && res.diag.status === "em_apuracao") {
+        estado.feedbackConferencia = {
+          tipo: "ok",
+          texto: res.diag.mensagem,
+        };
+      } else {
+        estado.feedbackConferencia = {
+          tipo: "erro",
+          texto: "Ainda não foi possível obter os novos números automaticamente. Use os links do Google/notícias ou cole o resultado abaixo.",
+        };
+      }
+    }
+
+    if (estado.atual === chave && estado.dados) {
+      renderConferencia(estado.dados);
+    }
+  }
+
+  function renderConferencia(d) {
+    const selo = $("#conferencia-selo");
+    const detalhe = $("#conferencia-detalhe");
+    const btnConferir = $("#btn-conferir");
+    const painel = $("#painel-conferencia");
+    if (!C || !selo || !painel) return;
+
+    if (d.vazio) {
+      selo.className = "selo-status";
+      selo.textContent = "Sem histórico carregado";
+      detalhe.textContent = "";
+      painel.hidden = true;
+      return;
+    }
+
+    const diag = diagnosticoAtual(d);
+    const confCache = estado.conferencias.get(d.chave);
+    const novosPendentes = (confCache && confCache.novosConcursos ? confCache.novosConcursos : []).filter(
+      (c) => c.n > (d.ultimo && d.ultimo.n ? d.ultimo.n : 0),
+    );
+    atualizarAlertaTab(d.chave, diag);
+
+    if (diag.status === "atualizado") {
+      selo.className = "selo-status ok";
+      selo.textContent = "✓ Último concurso confirmado";
+    } else if (diag.status === "em_apuracao") {
+      selo.className = "selo-status apuracao";
+      selo.textContent = "⏳ Sorteio de hoje em apuração";
+    } else if (diag.status === "defasado") {
+      selo.className = "selo-status defasado";
+      selo.textContent = `⚠ Defasado · há ${diag.diasDefasado} dia(s)`;
+    } else {
+      selo.className = "selo-status";
+      selo.textContent = "Conferência indisponível";
+    }
+
+    const partesDetalhe = [];
+    if (diag.proximo && diag.proximo.d) {
+      partesDetalhe.push(
+        diag.status === "defasado"
+          ? `Esperado #${fmt(diag.proximo.n)} (${fmtData(diag.proximo.d)})`
+          : `Próximo sorteio: ${fmtData(diag.proximo.d)} (#${fmt(diag.proximo.n)})`,
+      );
+    }
+    if (diag.verificadoOnline && diag.fonteOnline) {
+      partesDetalhe.push(`conferido online (${diag.fonteOnline})`);
+    }
+    if (d.contingencia) {
+      partesDetalhe.push(`+${d.contingencia.quantidade} atualizado(s) localmente`);
+    }
+    detalhe.textContent = partesDetalhe.join(" · ");
+
+    const visivel = diag.status === "defasado" || Boolean(d.contingencia) || novosPendentes.length > 0 || estado.painelAberto;
+    btnConferir.textContent = visivel
+      ? "Ocultar conferência"
+      : (diag.status === "defasado" ? "Atualizar números" : "Conferir / atualizar");
+    btnConferir.setAttribute("aria-expanded", visivel ? "true" : "false");
+
+    limpar(painel);
+    painel.hidden = !visivel;
+    painel.className = `card painel-conferencia${diag.status === "defasado" ? " defasado" : ""}`;
+    if (!visivel) return;
+
+    const tituloTexto = diag.status === "defasado"
+      ? "Base defasada — saída via Google, notícias ou API"
+      : "Conferência diária e atualização alternativa";
+    painel.append(
+      el("div", { class: "conferencia-head" },
+        el("h2", { text: tituloTexto }),
+        el("span", { class: "sub", text: diag.mensagem }),
+      ),
+    );
+
+    if (d.contingencia) {
+      const btnRestaurar = el("button", { type: "button", class: "btn btn-sec", text: "Restaurar base publicada" });
+      btnRestaurar.addEventListener("click", () => restaurarBase(d.chave));
+      painel.append(
+        el("div", { class: "conferencia-achados" },
+          el("div", { class: "conferencia-achado-linha" },
+            el("span", {
+              text: `Atualizado no navegador com ${d.contingencia.quantidade} concurso(s) (${d.contingencia.numeros.map((n) => `#${fmt(n)}`).join(", ")}) via ${d.contingencia.fontes.join(", ")}.`,
+            }),
+            btnRestaurar,
+          ),
+        ),
+      );
+    }
+
+    if (novosPendentes.length) {
+      const box = el("div", { class: "conferencia-achados" });
+      for (const c of novosPendentes) {
+        const dezTxt = c.z.map((v) => rotuloBola(v, d.posicional)).join(" ");
+        box.append(
+          el("div", { class: "conferencia-achado-linha" },
+            el("strong", { text: `Encontrado via ${c.origem || "internet"}: Concurso #${fmt(c.n)} (${fmtData(c.d)}) — ${dezTxt}` }),
+          ),
+        );
+      }
+      const btnAplicar = el("button", {
+        type: "button",
+        class: "btn",
+        text: `Aplicar ${novosPendentes.length} concurso(s) encontrado(s)`,
+      });
+      btnAplicar.addEventListener("click", () => {
+        estado.feedbackConferencia = { tipo: "ok", texto: "Números aplicados ao painel e ao gerador!" };
+        aplicarNovosConcursos(d.chave, novosPendentes);
+      });
+      box.append(el("div", { class: "conferencia-acoes" }, btnAplicar));
+      painel.append(box);
+    }
+
+    const btnBuscar = el("button", {
+      type: "button",
+      class: "btn",
+      disabled: estado.buscandoOnline,
+      text: estado.buscandoOnline ? "Buscando no Google / Notícias / API…" : "Buscar e atualizar números agora (Google / Notícias / API)",
+    });
+    btnBuscar.addEventListener("click", () => conferirOnline(d.chave, { silencioso: false, forcarNoticias: true }));
+    painel.append(el("div", { class: "conferencia-acoes" }, btnBuscar));
+
+    if (estado.feedbackConferencia) {
+      painel.append(
+        el("p", {
+          class: `msg-feedback ${estado.feedbackConferencia.tipo}`,
+          role: estado.feedbackConferencia.tipo === "erro" ? "alert" : "status",
+          text: estado.feedbackConferencia.texto,
+        }),
+      );
+    }
+
+    const alvoN = (d.ultimo && d.ultimo.n ? d.ultimo.n : 0) + 1;
+    const links = C.linksBuscaNoticias(d, alvoN);
+    const linksEl = el("div", { class: "busca-links" });
+    for (const item of links) {
+      linksEl.append(el("a", {
+        class: "chip-link",
+        href: item.url,
+        target: "_blank",
+        rel: "noopener noreferrer",
+        text: item.rotulo,
+      }));
+    }
+    painel.append(
+      el("div", { class: "busca-bloco" },
+        el("span", { class: "legenda", text: `Consultar diretamente no Google ou em sites de notícias (concurso #${fmt(alvoN)}):` }),
+        linksEl,
+      ),
+    );
+
+    const dataSugerida = (diag.proximo && diag.proximo.d) || C.agoraBrasilia().dataIso;
+    const inputConcurso = el("input", {
+      id: "conf-concurso", type: "number", min: "1", value: String(alvoN), required: true,
+    });
+    const inputData = el("input", {
+      id: "conf-data", type: "date", value: dataSugerida,
+    });
+    const inputTexto = el("input", {
+      id: "conf-texto",
+      type: "text",
+      placeholder: d.posicional
+        ? "Ex.: 6 8 1 0 1 9 8 ou cole a notícia do Google"
+        : "Ex.: 04 - 18 - 33 - 59 - 77 ou cole a manchete/trecho da notícia",
+      required: true,
+    });
+    const feedbackManual = el("p", { class: "msg-feedback", role: "alert" });
+    const formManual = el("form", { class: "form-noticia", autocomplete: "off" },
+      el("span", { class: "legenda", text: "Ou cole o resultado encontrado no Google / site de notícias para atualizar esta página:" }),
+      el("div", { class: "form-noticia-grid" },
+        el("div", { class: "campo-grupo" }, el("label", { for: "conf-concurso", text: "Concurso #" }), inputConcurso),
+        el("div", { class: "campo-grupo" }, el("label", { for: "conf-data", text: "Data do sorteio" }), inputData),
+        el("div", { class: "campo-grupo campo-texto" }, el("label", { for: "conf-texto", text: "Números ou texto da notícia" }), inputTexto),
+        el("button", { type: "submit", class: "btn btn-sec", text: "Validar e atualizar página" }),
+      ),
+      feedbackManual,
+    );
+    formManual.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const numDigitado = Number(inputConcurso.value);
+      if (!numDigitado || numDigitado <= (d.ultimo && d.ultimo.n ? d.ultimo.n : 0)) {
+        feedbackManual.className = "msg-feedback erro";
+        feedbackManual.textContent = `Informe um número de concurso maior que #${fmt(d.ultimo.n)}.`;
+        return;
+      }
+      const res = C.extrairSorteioDeTexto(d, inputTexto.value, {
+        concursoPadrao: numDigitado,
+        dataPadrao: inputData.value,
+        origem: "Google/notícias (manual)",
+      });
+      if (res.erro) {
+        feedbackManual.className = "msg-feedback erro";
+        feedbackManual.textContent = res.erro;
+        return;
+      }
+      if (res.n <= (d.ultimo && d.ultimo.n ? d.ultimo.n : 0)) {
+        feedbackManual.className = "msg-feedback erro";
+        feedbackManual.textContent = `O concurso #${fmt(res.n)} já está no histórico exibido (último: #${fmt(d.ultimo.n)}).`;
+        return;
+      }
+      estado.feedbackConferencia = {
+        tipo: "ok",
+        texto: `Concurso #${fmt(res.n)} (${fmtData(res.d)}) validado e aplicado ao painel e ao gerador!`,
+      };
+      aplicarNovosConcursos(d.chave, [res]);
+    });
+    painel.append(formManual);
   }
 
   function cartao(rotulo, valor, ref) {
