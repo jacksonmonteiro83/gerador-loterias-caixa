@@ -961,10 +961,28 @@
     else if (padroesOk && !estado.escolheuMetodo) select.value = "padroes";
     else if (!valido) select.value = "aleatorio";
     select.onchange = () => { estado.escolheuMetodo = true; };
-    const repOk = G.elegivelRepetidas(d);
+    const faixaRep =
+      G.elegivelRepetidas(d) && d.ultimo && Array.isArray(d.ultimo.z) && d.ultimo.z.length
+        ? G.faixaRepetidas(d, tamanho, d.ultimo.z)
+        : null;
+    const repOk = faixaRep !== null;
+    const inputRep = $("#repetidas");
     $("#rotulo-repetidas").hidden = !repOk;
-    $("#repetidas").hidden = !repOk;
-    if (!repOk) $("#repetidas").value = "aleatorio";
+    inputRep.hidden = !repOk;
+    if (repOk) {
+      inputRep.min = String(faixaRep.min);
+      inputRep.max = String(faixaRep.max);
+      inputRep.placeholder = "Livre";
+      inputRep.title = `Entre ${faixaRep.min} e ${faixaRep.max} repetidas do concurso anterior (deixe vazio para livre)`;
+      if (inputRep.value.trim() !== "") {
+        const atualRep = Number(inputRep.value.trim());
+        if (!Number.isInteger(atualRep) || atualRep < faixaRep.min || atualRep > faixaRep.max) {
+          inputRep.value = "";
+        }
+      }
+    } else {
+      inputRep.value = "";
+    }
     const elegivel = G.elegivelEvitarDatas(d);
     $("#rotulo-evitar-datas").hidden = !elegivel;
     if (!elegivel) $("#evitar-datas").checked = false;
@@ -978,7 +996,7 @@
       (motorOk
         ? ` Motor heurístico: só entram jogos que passam nos bloqueios (máx. 1 dezena do concurso anterior, 1ª dezena < 22, última ≥ 60, amplitude ≥ 50, soma entre 320 e 490, no máximo 4 por linha, ≥ 3 quadrantes, no máximo 2 consecutivas, no máximo ${G.motorTimemania.COLUNA_BLOQUEIO - 1} dezenas com o mesmo final) e fazem pelo menos ${G.motorTimemania.THRESHOLD_10} de ${TimemaniaScoringSystem.SCORE_MAX_10} pontos; cada jogo entregue é o de maior score entre ${G.MELHOR_DE_PADRAO} candidatos aprovados.`
         : ` Em "Aleatório" e nos filtros, o resultado é uniforme dentro das combinações aceitas.`) +
-      (repOk ? ` "Repetidas do anterior" fixa quantas dezenas do jogo também saíram no concurso #${fmt(d.ultimo.n)} (que teve ${d.sorteadas} dezenas); em "Aleatório" não há restrição.` : "");
+      (repOk ? ` "Repetidas do anterior" fixa quantas ${d.posicional ? "colunas" : "dezenas"} do jogo também saíram no concurso #${fmt(d.ultimo.n)} (${faixaRep.min} a ${faixaRep.max}; deixe vazio para livre).` : "");
   }
 
   function tituloRepetidasJogo(d, dezenas, qtdRep) {
@@ -999,11 +1017,28 @@
     if (!d || d.vazio) return;
     const quantidade = Math.min(20, Math.max(1, Number($("#qtd").value) || 1));
     $("#qtd").value = String(quantidade);
+    const faixaRep =
+      G.elegivelRepetidas(d) && d.ultimo && Array.isArray(d.ultimo.z) && d.ultimo.z.length
+        ? G.faixaRepetidas(d, d.aposta_min, d.ultimo.z)
+        : null;
+    const inputRep = $("#repetidas");
+    const rawRep = inputRep.value.trim();
+    let repetidas = "aleatorio";
+    if (faixaRep && rawRep !== "") {
+      const parsed = Number(rawRep);
+      if (Number.isFinite(parsed)) {
+        const clamped = Math.min(faixaRep.max, Math.max(faixaRep.min, Math.trunc(parsed)));
+        inputRep.value = String(clamped);
+        repetidas = String(clamped);
+      } else {
+        inputRep.value = "";
+      }
+    }
     const perfil = perfilDoJogo(d);
     const opcoes = {
       estrategia: $("#estrategia").value,
       evitarDatas: $("#evitar-datas").checked,
-      repetidas: $("#repetidas").value,
+      repetidas,
       anterior: d.ultimo.z,
       perfil,
       tamanho: d.aposta_min,

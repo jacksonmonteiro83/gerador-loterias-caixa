@@ -239,15 +239,63 @@
     return dezenas.filter((d) => ant.has(d)).sort((a, b) => a - b);
   };
 
-  /** Interpreta a opção "repetidas": null (aleatório) ou lista de contagens aceitas. */
-  function repetidasAceitas(valor) {
-    if (valor === "0") return [0];
-    if (valor === "1") return [1];
-    if (valor === "0-1") return [0, 1];
-    return null;
+  /** Faixa matematicamente possível de repetidas do concurso anterior. */
+  function faixaRepetidas(info, tamanho, anterior) {
+    if (!info || !anterior || !anterior.length) return null;
+    const m = tamanho || info.aposta_min || info.sorteadas;
+    if (info.posicional) {
+      return { min: 0, max: Math.min(m, anterior.length) };
+    }
+    const universo = info.max - info.min + 1;
+    const k = new Set(anterior).size;
+    const min = Math.max(0, m - (universo - k));
+    const max = Math.min(m, k);
+    return min <= max ? { min, max } : null;
   }
 
-  const elegivelRepetidas = (info) => Boolean(info.filtro_repetidas) && !info.posicional;
+  /** Interpreta a opção "repetidas": null (livre) ou lista de contagens aceitas. */
+  function repetidasAceitas(valor, faixa = null) {
+    if (valor === null || valor === undefined) return null;
+    const texto = String(valor).trim();
+    if (!texto || texto === "aleatorio") return null;
+    if (texto === "0-1") {
+      const lista = [0, 1].filter((n) => !faixa || (n >= faixa.min && n <= faixa.max));
+      return lista.length ? lista : null;
+    }
+    if (!/^\d+$/.test(texto)) return null;
+    const n = Number(texto);
+    if (!Number.isInteger(n) || n < 0) return null;
+    if (faixa && (n < faixa.min || n > faixa.max)) return null;
+    return [n];
+  }
+
+  const elegivelRepetidas = (info) =>
+    Boolean(info && Number.isInteger(info.min) && Number.isInteger(info.max) && info.max >= info.min);
+
+  /** Sorteia um jogo com exatamente `r` repetidas do concurso `anterior`, uniformemente. */
+  function sorteioComRepetidas(info, tamanho, anterior, r, uint32) {
+    if (info.posicional) {
+      const indices = Array.from({ length: info.sorteadas }, (_, i) => i);
+      const fixas = new Set(r > 0 ? amostra(indices, r, uint32) : []);
+      return indices.map((i) => {
+        const ant = anterior[i];
+        if (fixas.has(i)) return ant;
+        let dig = inteiro(9, uint32);
+        if (dig >= ant) dig += 1;
+        return dig;
+      });
+    }
+    const ant = new Set(anterior);
+    const doAnterior = [];
+    const foraDoAnterior = [];
+    for (let d = info.min; d <= info.max; d++) {
+      if (ant.has(d)) doAnterior.push(d);
+      else foraDoAnterior.push(d);
+    }
+    const escolhidas = r > 0 ? amostra(doAnterior, r, uint32) : [];
+    const restantes = tamanho - r > 0 ? amostra(foraDoAnterior, tamanho - r, uint32) : [];
+    return [...escolhidas, ...restantes].sort((a, b) => a - b);
+  }
 
   /** Motor heurístico (bloqueios + score) disponível só para a Timemania, em apostas de 10 dezenas. */
   const TAMANHO_MOTOR_TIMEMANIA = 10;
@@ -260,9 +308,9 @@
   const elegivelEvitarDatas = (info) => !info.posicional && info.max - info.min + 1 > LIMITE_DATA;
 
   /**
-   * Gera um jogo por amostragem com rejeição.
+   * Gera um jogo por amostragem (direta na contagem exata de repetidas + rejeição nos demais filtros).
    * opcoes: { estrategia: "aleatorio"|"padroes"|"aprovado"|"timemania", evitarDatas, anterior,
-   *           repetidas: "aleatorio"|"0"|"1"|"0-1" (dezenas repetidas do anterior),
+   *           repetidas: "aleatorio"|""|numero|"0-1" (dezenas/colunas repetidas do anterior),
    *           melhorDe (motor Timemania: nº de candidatos aprovados entre os quais se entrega o de maior score; padrão 5),
    *           perfil, tamanho, uint32 }
    * Devolve { dezenas, tentativas, esgotou }.
@@ -276,18 +324,26 @@
     const motor = opcoes.estrategia === "timemania" && elegivelMotorTimemania(info, tamanho) ? motorTimemania : null;
     const evitar = Boolean(opcoes.evitarDatas) && elegivelEvitarDatas(info);
     const teto = evitar ? limiteDatas(info, tamanho) : Infinity;
+    const faixa =
+      opcoes.anterior && opcoes.anterior.length ? faixaRepetidas(info, tamanho, opcoes.anterior) : null;
     const aceitas =
-      elegivelRepetidas(info) && opcoes.anterior ? repetidasAceitas(opcoes.repetidas) : null;
+      elegivelRepetidas(info) && faixa ? repetidasAceitas(opcoes.repetidas, faixa) : null;
+    const repFixa = aceitas && aceitas.length === 1 ? aceitas[0] : null;
 
     const quantos = motor ? Math.max(1, opcoes.melhorDe || MELHOR_DE_PADRAO) : 1;
     const aprovados = [];
     let ultimo = null;
     for (let t = 1; t <= MAX_TENTATIVAS; t++) {
-      const dezenas = sorteioAleatorio(info, tamanho, opcoes.uint32);
+      const dezenas =
+        repFixa !== null
+          ? sorteioComRepetidas(info, tamanho, opcoes.anterior, repFixa, opcoes.uint32)
+          : sorteioAleatorio(info, tamanho, opcoes.uint32);
       ultimo = dezenas;
       if (usarPadroes && !top3.has(padraoLinhas(perfil, dezenas))) continue;
       if (evitar && indicePopularidade(dezenas) > teto) continue;
-      if (aceitas && !aceitas.includes(repetidasDoAnterior(dezenas, opcoes.anterior))) continue;
+      if (aceitas && repFixa === null && !aceitas.includes(repetidasDoAnterior(dezenas, opcoes.anterior, info.posicional))) {
+        continue;
+      }
       if (usarScore && !pontuarJogo(perfil, dezenas, opcoes.anterior).aprovado) continue;
       if (motor) {
         if (!motor.validarJogo10(dezenas, opcoes.anterior).all) continue;
@@ -309,11 +365,21 @@
     let esgotou = false;
     for (let i = 0; i < quantidade; i++) {
       let r = null;
+      let chave = null;
+      let unico = false;
       for (let repeticao = 0; repeticao < 50; repeticao++) {
         r = gerarJogo(info, opcoes);
-        if (!vistos.has(r.dezenas.join(","))) break;
+        chave = r.dezenas.join(",");
+        if (!vistos.has(chave)) {
+          unico = true;
+          break;
+        }
       }
-      vistos.add(r.dezenas.join(","));
+      if (!unico) {
+        esgotou = true;
+        break;
+      }
+      vistos.add(chave);
       esgotou = esgotou || r.esgotou;
       jogos.push(r);
     }
@@ -341,7 +407,8 @@
   return {
     inteiro, amostra, metricasJogo, pontuarJogo, padraoLinhas, quadrantesMalha,
     gerarJogo, gerarJogos, indicePopularidade, limiteDatas, elegivelEvitarDatas,
-    repetidasDoAnterior, dezenasRepetidasDoAnterior, repetidasAceitas, elegivelRepetidas, elegivelMotorTimemania, elegivelMotorConcursos, motorTimemania, escolherMelhor, MELHOR_DE_PADRAO,
+    repetidasDoAnterior, dezenasRepetidasDoAnterior, faixaRepetidas, repetidasAceitas, elegivelRepetidas, sorteioComRepetidas,
+    elegivelMotorTimemania, elegivelMotorConcursos, motorTimemania, escolherMelhor, MELHOR_DE_PADRAO,
     combinacoes, umEm, MAX_TENTATIVAS, LIMITE_DATA,
   };
 });
