@@ -221,3 +221,25 @@ test("best-of-5: score médio entregue supera o do primeiro aprovado e todo jogo
   const um = media(1), cinco = media(5);
   assert.ok(cinco > um + 8, `best-of-5 ${cinco.toFixed(1)} vs primeiro aprovado ${um.toFixed(1)}`);
 });
+
+test("repetidas na Lotomania (50 dezenas vs 20 do sorteio anterior) e modo posicional", () => {
+  const lotomania = {
+    min: 1, max: 100, sorteadas: 20, aposta_min: 50, posicional: false,
+    chave: "lotomania", filtro_repetidas: false, padroes_top3: [], perfil: null,
+  };
+  const anterior = [4, 7, 15, 17, 19, 27, 29, 31, 32, 39, 43, 44, 47, 48, 55, 63, 79, 86, 96, 99];
+  const { jogos } = G.gerarJogos(lotomania, 5, { estrategia: "aleatorio", anterior, tamanho: 50 });
+  const setAnt = new Set(anterior);
+  for (const { dezenas } of jogos) {
+    assert.equal(dezenas.length, 50);
+    const qtd = G.repetidasDoAnterior(dezenas, anterior);
+    const lista = G.dezenasRepetidasDoAnterior(dezenas, anterior);
+    assert.equal(lista.length, qtd);
+    assert.deepEqual(lista, [...lista].sort((a, b) => a - b));
+    for (const d of lista) {
+      assert.ok(dezenas.includes(d) && setAnt.has(d));
+    }
+  }
+  assert.equal(G.repetidasDoAnterior([6, 8, 1, 0, 1, 9, 8], [6, 3, 1, 5, 1, 0, 8], true), 4);
+  assert.equal(G.repetidasDoAnterior([6, 8, 1, 0, 1, 9, 8], [], true), 0);
+});

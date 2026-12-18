@@ -981,6 +981,19 @@
       (repOk ? ` "Repetidas do anterior" fixa quantas dezenas do jogo também saíram no concurso #${fmt(d.ultimo.n)} (que teve ${d.sorteadas} dezenas); em "Aleatório" não há restrição.` : "");
   }
 
+  function tituloRepetidasJogo(d, dezenas, qtdRep) {
+    if (qtdRep == null) return undefined;
+    const base = textoRepetidas(d, { r: qtdRep }, "longo");
+    const conc = d.ultimo && d.ultimo.n ? ` (#${fmt(d.ultimo.n)})` : "";
+    if (!d.posicional && qtdRep > 0 && d.ultimo && Array.isArray(d.ultimo.z)) {
+      const lista = G.dezenasRepetidasDoAnterior(dezenas, d.ultimo.z)
+        .map((v) => rotuloBola(v, false))
+        .join(", ");
+      return `${base}${conc}: ${lista}`;
+    }
+    return `${base}${conc}`;
+  }
+
   function gerarJogos() {
     const d = estado.dados;
     if (!d || d.vazio) return;
@@ -1006,15 +1019,22 @@
       const linha = el("div", { class: "jogo" });
       const bolas = el("div", { class: "bolas" });
       for (const v of dezenas) bolas.append(el("span", { class: `bola${d.posicional ? " azul" : ""}`, text: rotuloBola(v, d.posicional) }));
-      const rep = G.elegivelRepetidas(d) ? ` · ${G.repetidasDoAnterior(dezenas, d.ultimo.z)} rep.` : "";
-      linha.append(bolas, el("span", { class: "tag", text: `soma ${soma} · ${pares} par(es)${rep}` }));
+      const qtdRep = (d.ultimo && Array.isArray(d.ultimo.z))
+        ? G.repetidasDoAnterior(dezenas, d.ultimo.z, d.posicional)
+        : null;
+      const badgeRep = qtdRep != null
+        ? el("span", { class: "score-badge", title: tituloRepetidasJogo(d, dezenas, qtdRep), text: textoRepetidas(d, { r: qtdRep }, "curto") })
+        : null;
+      linha.append(bolas, el("span", { class: "tag", text: `soma ${soma} · ${pares} par(es)` }));
       const motor = G.elegivelMotorTimemania(d, d.aposta_min) ? G.motorTimemania.validarJogo10(dezenas, d.ultimo.z) : null;
       if (motor) {
         if (motor.score === undefined) {
+          if (badgeRep) linha.append(badgeRep);
           linha.append(el("span", { class: "score-badge neutro", text: "reprovado nos bloqueios do motor" }));
         } else {
           linha.append(
             el("span", { class: "tag", text: `${motor.primos} primos · ${motor.quadrantes} quadrantes · ${motor.colunas_ativas} finais distintos · amplitude ${motor.amplitude} · ${motor.consecutivos} consec.` }),
+            badgeRep,
             el("span", { class: "score-badge neutro", text: `padrão ${motor.padrao_linhas}` }),
             el("span", { class: `score-badge ${motor.all ? "ok" : "neutro"}`, text: `${motor.score}/${TimemaniaScoringSystem.SCORE_MAX_10} · ${motor.all ? "aprovado" : "reprovado"}` }),
           );
@@ -1022,6 +1042,7 @@
         alvo.append(linha);
         continue;
       }
+      if (badgeRep) linha.append(badgeRep);
       if (!d.posicional) {
         const padrao = G.padraoLinhas(perfil, dezenas);
         const nota = d.aposta_min === d.sorteadas ? (top3.has(padrao) ? " · top 3" : " · fora do top 3") : "";
