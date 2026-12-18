@@ -21,9 +21,10 @@ from typing import Any, Sequence
 
 import pandas as pd
 
-from src.core import scoring
+from src.core import calendario, scoring
 from src.core.models import FiltroConfig, LotteryConfig, ValidacaoError
 from src.etl import historico as historico_repo
+from src.etl import noticias
 from src.etl.loader import CATALOGO, gerador_sintetico
 from src.etl.loader import atualizar_todas as etl_atualizar_todas
 from src.loterias.registry import criar, get_loteria, listar_loterias
@@ -290,31 +291,58 @@ def acao_atualizar(
     resultados = etl_atualizar_todas(
         caminho=caminho, offline=offline, completo=completo, maximo=maximo
     )
+    proximos: dict[str, dict] = {}
     if not offline:
-        # só persiste modalidades que vieram da Caixa: dados sintéticos de
-        # fallback nunca entram no histórico versionado
-        reais = [k for k, r in resultados.items() if r.get("fonte") == "caixa"]
+        noticias.complementar_atualizacao(
+            caminho, resultados, diretorio_historico=diretorio_historico
+        )
+        proximos = noticias.carregar_proximos(diretorio_historico)
+        # só persiste modalidades com dados reais (Caixa ou consenso de notícias):
+        # dados sintéticos de fallback nunca entram no histórico versionado
+        reais = [
+            k
+            for k, r in resultados.items()
+            if r.get("fonte") in ("caixa", "noticias", "caixa+noticias")
+        ]
         historico_repo.exportar(reais, caminho, diretorio_historico)
-    print(f"\n{'Modalidade':<13} {'Novos':>6} {'Último':>7} {'Total':>6}  Fonte")
-    print("-" * 62)
+    print(f"\n{'Modalidade':<13} {'Novos':>6} {'Último':>7} {'Total':>6}  {'Fonte':<15} Status")
+    print("-" * 78)
     for key, res in resultados.items():
         total = contar_concursos(key, caminho=caminho)
+        status_txt = "sintético" if offline else "—"
+        if not offline and total > 0:
+            df = carregar_df(key, caminho=caminho, limite=1)
+            if not df.empty:
+                diag = calendario.avaliar_atualizacao(
+                    key,
+                    int(df["concurso"].iloc[-1]),
+                    df["data"].iloc[-1],
+                    proximo=proximos.get(key),
+                )
+                if diag["status"] == "atualizado":
+                    status_txt = "em dia"
+                elif diag["status"] == "em_apuracao":
+                    status_txt = "em apuração"
+                elif diag["status"] == "defasado":
+                    status_txt = f"defasado ({diag['dias_defasado']}d)"
+                else:
+                    status_txt = diag["status"]
         print(
             f"{key:<13} {res.get('novos', 0):>6} {res.get('ultimo') or 0:>7} "
-            f"{total:>6}  {res.get('fonte', '?')}"
+            f"{total:>6}  {res.get('fonte', '?'):<15} {status_txt}"
             + (f" ({res['erro']})" if res.get("erro") else "")
         )
     if offline:
         return 0
-    # Falha se alguma modalidade não veio da Caixa (fallback/sintético):
+    # Falha se alguma modalidade ficou sem dados reais (fallback/sintético):
     # dados falsos nunca devem ser publicados como se fossem reais.
     falhas = [
         key
         for key, res in resultados.items()
-        if res.get("fonte") != "caixa"
+        if res.get("fonte") not in ("caixa", "noticias", "caixa+noticias")
     ]
     if falhas:
-        print(f"\nAVISO: modalidades sem dados reais da Caixa: {', '.join(falhas)}")
+        print(f"\nAVISO: modalidades sem dados reais: {', '.join(falhas)}")
         return 2
     return 0
 

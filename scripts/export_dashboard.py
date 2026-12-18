@@ -29,7 +29,9 @@ if str(RAIZ) not in sys.path:
     sys.path.insert(0, str(RAIZ))
 
 from src.core import auditoria, scoring  # noqa: E402
+from src.core.calendario import DIAS_SORTEIO_JS, avaliar_atualizacao  # noqa: E402
 from src.etl import historico as historico_repo  # noqa: E402
+from src.etl.noticias import carregar_proximos  # noqa: E402
 from src.etl.validacao import filtrar_validos, validar_historico  # noqa: E402
 from src.loterias.registry import get_loteria  # noqa: E402
 from src.utils import db  # noqa: E402
@@ -92,11 +94,18 @@ def _carregar_registros(chave: str, caminho_db, diretorio) -> list[dict]:
 
 def _modalidade(
     chave: str, info: dict, registros: list[dict], validacao: dict,
-    janela: int = JANELA_PADRAO,
+    janela: int = JANELA_PADRAO, proximo: dict | None = None,
 ) -> dict:
     spec = get_loteria(chave).spec
     k = info["sorteadas"]  # tamanho real do sorteio (≠ aposta na Timemania/Lotomania)
     draws = [r["z"] for r in registros]
+    dias_sorteio = DIAS_SORTEIO_JS[chave]
+    prox_valido = (
+        {"n": int(proximo["n"]), "d": str(proximo["d"])}
+        if registros and isinstance(proximo, dict)
+        and proximo.get("d") and (proximo.get("n") or 0) > registros[-1]["n"]
+        else None
+    )
     base = {
         "chave": chave,
         "nome": info["nome"],
@@ -109,9 +118,18 @@ def _modalidade(
         "nota": info.get("nota"),
         "linhas": spec.linhas,
         "colunas_malha": spec.colunas,
+        "dias_sorteio": dias_sorteio,
+        "proximo": prox_valido,
     }
     if not draws:
-        return {**base, "n": 0, "completo": False, "faltantes": 0, "vazio": True}
+        return {
+            **base,
+            "n": 0,
+            "completo": False,
+            "faltantes": 0,
+            "vazio": True,
+            "conferencia_export": avaliar_atualizacao(chave, None, None, proximo=prox_valido),
+        }
 
     resumo = auditoria.resumir(spec, draws)
     # faixas e limiar calibrados nos concursos reais mais recentes (janela)
@@ -169,6 +187,9 @@ def _modalidade(
         "avisos": validacao["avisos"],
         "primeiro": {"n": registros[0]["n"], "d": registros[0].get("d")},
         "ultimo": {"n": registros[-1]["n"], "d": registros[-1].get("d"), "z": draws[-1]},
+        "conferencia_export": avaliar_atualizacao(
+            chave, registros[-1]["n"], registros[-1].get("d"), proximo=prox_valido
+        ),
         "recentes": recentes,
         # séries completas só onde o histórico inteiro faz sentido (atraso atual,
         # tipicidade, padrões top 3 do gerador, resumo geral)
@@ -196,6 +217,7 @@ def exportar(
     destino = Path(destino)
     destino.mkdir(parents=True, exist_ok=True)
     hoje = datetime.now().date().isoformat()
+    proximos = carregar_proximos(diretorio_historico)
     indice: dict = {
         "versao": VERSAO_SCHEMA,
         "gerado_em": hoje,
@@ -213,7 +235,9 @@ def exportar(
         validacao = validar_historico(spec, registros, sorteadas=info["sorteadas"])
         for erro in validacao["erros"]:
             erros_fatais.append(f"{chave}: {erro}")
-        dados = _modalidade(chave, info, registros, validacao, janela)
+        dados = _modalidade(
+            chave, info, registros, validacao, janela, proximo=proximos.get(chave)
+        )
         dados["gerado_em"] = hoje
         arquivo = destino / f"{chave}.json"
         with arquivo.open("w", encoding="utf-8") as fh:
@@ -224,6 +248,8 @@ def exportar(
             "n": dados["n"],
             "completo": dados["completo"],
             "faltantes": dados["faltantes"],
+            "dias_sorteio": dados["dias_sorteio"],
+            "proximo": dados["proximo"],
             "ultimo": {
                 "n": dados.get("ultimo", {}).get("n"),
                 "d": dados.get("ultimo", {}).get("d"),

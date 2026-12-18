@@ -222,10 +222,21 @@
     return melhor ? melhor.dezenas : null;
   }
 
-  /** Quantas dezenas do jogo saíram no concurso anterior. */
-  const repetidasDoAnterior = (dezenas, anterior) => {
-    const ant = new Set(anterior || []);
+  /** Quantas dezenas (ou colunas, se posicional) do jogo saíram no concurso anterior. */
+  const repetidasDoAnterior = (dezenas, anterior, posicional = false) => {
+    if (!anterior || !anterior.length) return 0;
+    if (posicional) {
+      return dezenas.reduce((s, d, i) => s + (d === anterior[i] ? 1 : 0), 0);
+    }
+    const ant = new Set(anterior);
     return dezenas.filter((d) => ant.has(d)).length;
+  };
+
+  /** Lista ordenada das dezenas do jogo que se repetiram do concurso anterior. */
+  const dezenasRepetidasDoAnterior = (dezenas, anterior) => {
+    if (!anterior || !anterior.length) return [];
+    const ant = new Set(anterior);
+    return dezenas.filter((d) => ant.has(d)).sort((a, b) => a - b);
   };
 
   /** Interpreta a opção "repetidas": null (aleatório) ou lista de contagens aceitas. */
@@ -330,7 +341,7 @@
   return {
     inteiro, amostra, metricasJogo, pontuarJogo, padraoLinhas, quadrantesMalha,
     gerarJogo, gerarJogos, indicePopularidade, limiteDatas, elegivelEvitarDatas,
-    repetidasDoAnterior, repetidasAceitas, elegivelRepetidas, elegivelMotorTimemania, elegivelMotorConcursos, motorTimemania, escolherMelhor, MELHOR_DE_PADRAO,
+    repetidasDoAnterior, dezenasRepetidasDoAnterior, repetidasAceitas, elegivelRepetidas, elegivelMotorTimemania, elegivelMotorConcursos, motorTimemania, escolherMelhor, MELHOR_DE_PADRAO,
     combinacoes, umEm, MAX_TENTATIVAS, LIMITE_DATA,
   };
 });
