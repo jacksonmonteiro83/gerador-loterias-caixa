@@ -113,13 +113,18 @@ test("repetidas: 0, 1 e 0-1 respeitam a contagem em relação ao concurso anteri
   }
 });
 
-test("repetidas: 'aleatorio' não restringe e modalidades sem o filtro o ignoram", () => {
+test("repetidas: 'aleatorio' ou vazio não restringe e contagem fora da faixa é ignorada", () => {
   const livre = G.gerarJogos(megaRep(), 200, { repetidas: "aleatorio", anterior: anteriorMega });
   const cont = new Set(livre.jogos.map((j) => G.repetidasDoAnterior(j.dezenas, anteriorMega)));
   assert.ok(cont.size > 2, "sem filtro deve aparecer variedade de contagens");
+  const livreVazio = G.gerarJogos(megaRep(), 200, { repetidas: "", anterior: anteriorMega });
+  const contVazio = new Set(livreVazio.jogos.map((j) => G.repetidasDoAnterior(j.dezenas, anteriorMega)));
+  assert.ok(contVazio.size > 2, "vazio deve manter sorteio livre");
   const lotofacil = { ...megaInfo(), max: 25, sorteadas: 15, aposta_min: 15, padroes_top3: [] };
-  const r = G.gerarJogos(lotofacil, 30, { repetidas: "0", anterior: Array.from({ length: 15 }, (_, i) => i + 1) });
-  assert.ok(r.jogos.some((j) => G.repetidasDoAnterior(j.dezenas, Array.from({ length: 15 }, (_, i) => i + 1)) > 0));
+  const antLoto = Array.from({ length: 15 }, (_, i) => i + 1);
+  const r = G.gerarJogos(lotofacil, 30, { repetidas: "0", anterior: antLoto });
+  assert.equal(r.esgotou, false);
+  assert.ok(r.jogos.every((j) => G.repetidasDoAnterior(j.dezenas, antLoto) >= 5));
 });
 
 test("repetidas: com o filtro, a distribuição é a hipergeométrica condicionada (uniforme no conjunto aceito)", () => {
@@ -133,10 +138,11 @@ test("repetidas: com o filtro, a distribuição é a hipergeométrica condiciona
   assert.ok(Math.abs(uns - esperado) < 0.02, `obs ${uns.toFixed(3)} esp ${esperado.toFixed(3)}`);
 });
 
-test("elegivelRepetidas: só com o flag e fora da Super Sete", () => {
+test("elegivelRepetidas: disponível para todas as modalidades válidas, incluindo posicional", () => {
   assert.equal(G.elegivelRepetidas(megaRep()), true);
-  assert.equal(G.elegivelRepetidas(megaInfo()), false);
-  assert.equal(G.elegivelRepetidas({ ...megaRep(), posicional: true }), false);
+  assert.equal(G.elegivelRepetidas(megaInfo()), true);
+  assert.equal(G.elegivelRepetidas({ ...megaRep(), posicional: true }), true);
+  assert.equal(G.elegivelRepetidas(null), false);
 });
 
 test("repetidas na Timemania: jogo de 10 dezenas contra o sorteio de 7", () => {
@@ -242,4 +248,99 @@ test("repetidas na Lotomania (50 dezenas vs 20 do sorteio anterior) e modo posic
   }
   assert.equal(G.repetidasDoAnterior([6, 8, 1, 0, 1, 9, 8], [6, 3, 1, 5, 1, 0, 8], true), 4);
   assert.equal(G.repetidasDoAnterior([6, 8, 1, 0, 1, 9, 8], [], true), 0);
+});
+
+test("faixaRepetidas: calcula mínimo e máximo corretos por modalidade", () => {
+  assert.deepEqual(G.faixaRepetidas(megaInfo(), 6, anteriorMega), { min: 0, max: 6 });
+  const lotofacil = { min: 1, max: 25, sorteadas: 15, aposta_min: 15, posicional: false };
+  const antLoto = Array.from({ length: 15 }, (_, i) => i + 1);
+  assert.deepEqual(G.faixaRepetidas(lotofacil, 15, antLoto), { min: 5, max: 15 });
+  const lotomania = { min: 0, max: 99, sorteadas: 20, aposta_min: 50, posicional: false };
+  const antMan = Array.from({ length: 20 }, (_, i) => i);
+  assert.deepEqual(G.faixaRepetidas(lotomania, 50, antMan), { min: 0, max: 20 });
+  const timemania = { min: 1, max: 80, sorteadas: 7, aposta_min: 10, posicional: false };
+  assert.deepEqual(G.faixaRepetidas(timemania, 10, [1, 2, 3, 4, 5, 6, 7]), { min: 0, max: 7 });
+  const superSete = { min: 0, max: 9, sorteadas: 7, aposta_min: 7, posicional: true };
+  assert.deepEqual(G.faixaRepetidas(superSete, 7, [1, 2, 3, 4, 5, 6, 7]), { min: 0, max: 7 });
+  assert.equal(G.faixaRepetidas(megaInfo(), 6, []), null);
+});
+
+test("gerarJogos: aceita quantidade exata de repetidas em Lotomania, Lotofácil, Mega-Sena e Super Sete", () => {
+  const lotomania = { min: 0, max: 99, sorteadas: 20, aposta_min: 50, posicional: false, padroes_top3: [], perfil: null };
+  const antMan = [0, 3, 7, 11, 14, 19, 23, 28, 31, 35, 42, 46, 53, 58, 61, 67, 74, 82, 88, 95];
+  for (const alvo of ["12", "0"]) {
+    const { jogos, esgotou } = G.gerarJogos(lotomania, 5, { estrategia: "aleatorio", repetidas: alvo, anterior: antMan, tamanho: 50 });
+    assert.equal(esgotou, false);
+    assert.equal(jogos.length, 5);
+    for (const { dezenas } of jogos) {
+      assert.equal(dezenas.length, 50);
+      assert.equal(G.repetidasDoAnterior(dezenas, antMan), Number(alvo));
+    }
+  }
+
+  const lotofacil = { min: 1, max: 25, sorteadas: 15, aposta_min: 15, posicional: false, padroes_top3: [], perfil: null };
+  const antLoto = [1, 2, 3, 5, 7, 9, 10, 12, 13, 15, 17, 19, 21, 23, 25];
+  for (const alvo of ["5", "11"]) {
+    const { jogos, esgotou } = G.gerarJogos(lotofacil, 5, { estrategia: "aleatorio", repetidas: alvo, anterior: antLoto, tamanho: 15 });
+    assert.equal(esgotou, false);
+    assert.equal(jogos.length, 5);
+    for (const { dezenas } of jogos) {
+      assert.equal(dezenas.length, 15);
+      assert.equal(G.repetidasDoAnterior(dezenas, antLoto), Number(alvo));
+    }
+  }
+
+  const res3 = G.gerarJogos(megaInfo(), 10, { estrategia: "aleatorio", repetidas: "3", anterior: anteriorMega });
+  assert.equal(res3.esgotou, false);
+  for (const { dezenas } of res3.jogos) {
+    assert.equal(G.repetidasDoAnterior(dezenas, anteriorMega), 3);
+  }
+
+  // Caso único: pedir 6 repetidas na Mega-Sena só possui 1 combinação possível
+  const res6 = G.gerarJogos(megaInfo(), 5, { estrategia: "aleatorio", repetidas: "6", anterior: anteriorMega });
+  assert.equal(res6.esgotou, true);
+  assert.equal(res6.jogos.length, 1);
+  assert.deepEqual(res6.jogos[0].dezenas, anteriorMega);
+
+  const superSete = { min: 0, max: 9, sorteadas: 7, aposta_min: 7, posicional: true, padroes_top3: [], perfil: null };
+  const antS7 = [6, 3, 1, 5, 1, 0, 8];
+  const resS7 = G.gerarJogos(superSete, 10, { estrategia: "aleatorio", repetidas: "3", anterior: antS7, tamanho: 7 });
+  assert.equal(resS7.esgotou, false);
+  assert.equal(resS7.jogos.length, 10);
+  for (const { dezenas } of resS7.jogos) {
+    assert.equal(dezenas.length, 7);
+    assert.equal(G.repetidasDoAnterior(dezenas, antS7, true), 3);
+    assert.ok(dezenas.every((d) => Number.isInteger(d) && d >= 0 && d <= 9));
+  }
+});
+
+test("sorteioComRepetidas: mantém uniformidade nas dezenas e colunas selecionadas", () => {
+  const mega = megaInfo();
+  const n = 6000;
+  const freqAnt = new Map(anteriorMega.map((d) => [d, 0]));
+  for (let i = 0; i < n; i++) {
+    const j = G.sorteioComRepetidas(mega, 6, anteriorMega, 2);
+    assert.equal(G.repetidasDoAnterior(j, anteriorMega), 2);
+    for (const d of j) if (freqAnt.has(d)) freqAnt.set(d, freqAnt.get(d) + 1);
+  }
+  const esperadoMega = 2 / 6;
+  for (const [d, c] of freqAnt) {
+    const obs = c / n;
+    assert.ok(Math.abs(obs - esperadoMega) < 0.03, `dezena ${d}: obs ${obs.toFixed(3)} esp ${esperadoMega.toFixed(3)}`);
+  }
+
+  const superSete = { min: 0, max: 9, sorteadas: 7, aposta_min: 7, posicional: true };
+  const antS7 = [6, 3, 1, 5, 1, 0, 8];
+  const acertosCol = Array(7).fill(0);
+  const m = 7000;
+  for (let i = 0; i < m; i++) {
+    const j = G.sorteioComRepetidas(superSete, 7, antS7, 3);
+    assert.equal(G.repetidasDoAnterior(j, antS7, true), 3);
+    for (let col = 0; col < 7; col++) if (j[col] === antS7[col]) acertosCol[col] += 1;
+  }
+  const esperadoCol = 3 / 7;
+  for (let col = 0; col < 7; col++) {
+    const obs = acertosCol[col] / m;
+    assert.ok(Math.abs(obs - esperadoCol) < 0.03, `col ${col}: obs ${obs.toFixed(3)} esp ${esperadoCol.toFixed(3)}`);
+  }
 });
