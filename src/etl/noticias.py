@@ -220,9 +220,14 @@ def extrair_de_texto_noticia(
     if not texto or chave not in SORTEADAS:
         return None
     limpo = _limpar_html(texto)
-    # Remove apenas menções explícitas de "Próximo concurso (N): ..." para não
-    # confundir o concurso futuro com o sorteado (sem truncar leads de matérias).
-    limpo_atual = re.sub(r"Pr[óo]ximo\s+concurso\s*\(\d+\)[^.]*\.?", " ", limpo, flags=re.I)
+    # Remove menções a sorteios futuros ("Próximo concurso", "próximo sorteio da Quina, de número 7200...")
+    # para não confundir o concurso futuro com o sorteado.
+    limpo_atual = re.sub(
+        r"(?:o\s+)?pr[óo]xim[oa]\s+(?:concurso|sorteio)\b[^.!?\n]*[.!?\n]?",
+        " ",
+        limpo,
+        flags=re.I,
+    )
 
     concurso: int | None = None
     m_conc = re.search(r"concurso\s*(?:n[º°o.]?\s*)?(?:d[ao]\s+[^0-9]{2,25}\s+)?(\d{1,2}\.?\d{3}|\d{1,5})\b", limpo_atual, re.I)
@@ -247,9 +252,7 @@ def extrair_de_texto_noticia(
         if not re.search(rf"\b(?:{esperado_i}|{pad_milhar})\b", limpo_atual):
             return None
         if concurso is not None and concurso != esperado_i:
-            # Aceita se o texto também menciona explicitamente o concurso esperado com o nome da loteria
-            if not re.search(rf"{re.escape(NOMES_BUSCA[chave].split()[0])}.{{0,40}}\b(?:{esperado_i}|{pad_milhar})\b", limpo_atual, re.I):
-                return None
+            return None
         concurso = esperado_i
     elif concurso is None or concurso <= 0:
         return None
@@ -709,11 +712,16 @@ def buscar_contingencia(
     ultimo_local: int,
     ultima_data: str | None = None,
     session: requests.Session | None = None,
+    ultimas_dezenas: list[int] | None = None,
+    proximo_conhecido: dict[str, Any] | None = None,
+    agora: datetime | date | str | None = None,
 ) -> dict[str, Any]:
     """Busca concursos novos (> ``ultimo_local``) e o próximo sorteio previsto."""
     propria = session is None
     sessao = session if session is not None else requests.Session()
-    ano_ref = calendario.agora_brasilia().date().year
+    dt_agora = calendario.agora_brasilia(agora)
+    hoje_iso = dt_agora.date().isoformat()
+    ano_ref = dt_agora.date().year
     try:
         por_concurso: dict[int, list[tuple[str, dict[str, Any]]]] = {}
         proximo: dict[str, Any] | None = None
@@ -730,15 +738,23 @@ def buscar_contingencia(
         if ache_html:
             ache_res = parse_acheconcursos(chave, ache_html, ano_referencia=ano_ref)
             if ache_res["proximo"] is not None:
-                if proximo is None or ache_res["proximo"]["n"] >= proximo["n"]:
+                if proximo is None or int(ache_res["proximo"]["n"]) >= int(proximo["n"]):
                     proximo = ache_res["proximo"]
             for reg in ache_res["registros"]:
                 if reg["concurso"] > ultimo_local:
                     por_concurso.setdefault(reg["concurso"], []).append(("acheconcursos", reg))
 
+        if (
+            proximo is None
+            and isinstance(proximo_conhecido, dict)
+            and proximo_conhecido.get("d")
+            and (proximo_conhecido.get("n") or 0) > ultimo_local
+        ):
+            proximo = {"n": int(proximo_conhecido["n"]), "d": str(proximo_conhecido["d"])[:10]}
+
         # 3. Se o calendário indicar defasagem e nada ainda apareceu nas páginas índice, sonda próximos N
         diag = calendario.avaliar_atualizacao(
-            chave, ultimo_local, ultima_data, proximo=proximo
+            chave, ultimo_local, ultima_data, agora=agora, proximo=proximo
         )
         alvos = set(por_concurso.keys())
         if diag["status"] == "defasado":
@@ -751,7 +767,24 @@ def buscar_contingencia(
 
         registros_finais: list[dict[str, Any]] = []
         fontes_usadas: set[str] = set()
+        prev_data = str(ultima_data)[:10] if ultima_data else None
+        prev_dezenas = list(ultimas_dezenas) if ultimas_dezenas is not None else None
         for n in sorted(alvos):
+            if (
+                isinstance(proximo, dict)
+                and proximo.get("n") is not None
+                and proximo.get("d")
+                and n >= int(proximo["n"])
+                and str(proximo["d"])[:10] > hoje_iso
+                and n not in por_concurso
+            ):
+                logger.info(
+                    "%s: concurso %s agendado para %s; interrompendo contingência",
+                    chave,
+                    n,
+                    proximo["d"],
+                )
+                break
             cands = list(por_concurso.get(n, []))
             fontes_atuais = {f for f, _ in cands}
             if len(fontes_atuais) < 2:
@@ -760,8 +793,31 @@ def buscar_contingencia(
             if consolidado is None:
                 logger.warning("%s: concurso %s não confirmado; interrompendo contingência", chave, n)
                 break
+            cand_data = str(consolidado["data"])[:10] if consolidado.get("data") else None
+            cand_dez = list(consolidado["dezenas"])
+            if prev_dezenas is not None and cand_dez == prev_dezenas and (
+                cand_data is None or prev_data is None or cand_data <= prev_data
+            ):
+                logger.warning(
+                    "%s: concurso %s repete dezenas e data do concurso anterior (%s); rejeitado",
+                    chave,
+                    n,
+                    prev_data,
+                )
+                break
+            if cand_data is not None and prev_data is not None and cand_data < prev_data:
+                logger.warning(
+                    "%s: concurso %s possui data %s anterior ao concurso prévio (%s); rejeitado",
+                    chave,
+                    n,
+                    cand_data,
+                    prev_data,
+                )
+                break
             registros_finais.append(consolidado)
             fontes_usadas.update(consolidado["origem"].split(","))
+            prev_dezenas = cand_dez
+            prev_data = cand_data or prev_data
 
         return {
             "registros": registros_finais,
@@ -823,13 +879,20 @@ def complementar_atualizacao(
             if df is not None and not df.empty:
                 ultimo_n = int(df["concurso"].iloc[-1])
                 ultima_data = df["data"].iloc[-1]
+                ultimas_dezenas = [int(v) for v in df["dezenas"].iloc[-1]]
             else:
                 ultimo_n = 0
                 ultima_data = None
+                ultimas_dezenas = None
 
             try:
                 cont = buscar_contingencia(
-                    chave, ultimo_n, ultima_data=ultima_data, session=sessao
+                    chave,
+                    ultimo_n,
+                    ultima_data=ultima_data,
+                    session=sessao,
+                    ultimas_dezenas=ultimas_dezenas,
+                    proximo_conhecido=proximos.get(chave),
                 )
             except Exception as exc:
                 logger.warning("Contingência falhou para %s: %s", chave, exc)

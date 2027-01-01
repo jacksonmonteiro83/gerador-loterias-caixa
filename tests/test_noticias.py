@@ -215,3 +215,86 @@ def test_complementar_atualizacao_mockada_recupera_atraso(tmp_path):
     assert db.ultimo_concurso("quina", caminho_db) == 7188
     proximos = noticias.carregar_proximos(dir_hist)
     assert proximos["quina"] == {"n": 7189, "d": "2026-12-17"}
+
+
+def test_extrair_de_texto_noticia_nao_confunde_proximo_sorteio_7200():
+    texto = (
+        "Quina 7199 acumula e prêmio vai a R$ 11,1 milhões no próximo sorteio. "
+        "O concurso Quina 7199, realizado no dia 30/12/2026 no Espaço da Sorte em São Paulo, acumulou mais uma vez. "
+        "O resultado da Quina 7199 trouxe os números 10, 41, 58, 67 e 68. "
+        "As Loterias Caixa realizarão o próximo sorteio da Quina, de número 7200, no dia 04/01/2027, "
+        "com prêmio estimado em R$ 11,1 milhões para quem acertar as cinco dezenas."
+    )
+    assert noticias.extrair_de_texto_noticia("quina", texto, concurso_esperado=7200, ano_referencia=2026) is None
+    reg = noticias.extrair_de_texto_noticia("quina", texto, concurso_esperado=7199, ano_referencia=2026)
+    assert reg is not None
+    assert reg["concurso"] == 7199
+    assert reg["data"] == "2026-12-30"
+    assert reg["dezenas"] == [10, 41, 58, 67, 68]
+
+
+def test_buscar_contingencia_rejeita_duplicata_e_respeita_proximo_futuro():
+    class Resp:
+        def __init__(self, status_code: int, text: str = "", json_data=None):
+            self.status_code = status_code
+            self.text = text or (json.dumps(json_data) if json_data is not None else "")
+            self._json = json_data
+
+        def json(self):
+            return self._json
+
+    class SessaoFuturo:
+        def __init__(self):
+            self.urls = []
+
+        def get(self, url, **kwargs):
+            self.urls.append(url)
+            if "acheconcursos.com.br/loterias/quina" in url:
+                return Resp(200, text="""
+                <meta name="description" content="Resultado da Quina de hoje, concurso 7199 (30/12/2026): 10, 41, 58, 67, 68. Acumulou. Próximo concurso (7200): segunda-feira, 04/01, às 21h.">
+                """)
+            return Resp(404, "")
+
+        def close(self):
+            pass
+
+    s_fut = SessaoFuturo()
+    res_fut = noticias.buscar_contingencia(
+        "quina",
+        7199,
+        ultima_data="2026-12-30",
+        session=s_fut,
+        ultimas_dezenas=[10, 41, 58, 67, 68],
+        proximo_conhecido={"n": 7200, "d": "2027-01-04"},
+        agora="2027-01-01T12:00:00-03:00",
+    )
+    assert res_fut["registros"] == []
+    assert res_fut["proximo"] == {"n": 7200, "d": "2027-01-04"}
+    assert not any("/7200" in u or "7200" in u for u in s_fut.urls)
+
+    class SessaoDuplicata:
+        def get(self, url, **kwargs):
+            if "herokuapp.com/api/quina/latest" in url:
+                return Resp(200, json_data={
+                    "concurso": 7200,
+                    "data": "30/12/2026",
+                    "dezenas": ["10", "41", "58", "67", "68"],
+                })
+            if "jovempan.com.br/loterias/quina/7200" in url:
+                return Resp(200, text=(
+                    "<div>Quina CONCURSO 7200 | 30/12/2026 Acumulou 10 41 58 67 68</div>"
+                ))
+            return Resp(404, "")
+
+        def close(self):
+            pass
+
+    res_dup = noticias.buscar_contingencia(
+        "quina",
+        7199,
+        ultima_data="2026-12-30",
+        session=SessaoDuplicata(),
+        ultimas_dezenas=[10, 41, 58, 67, 68],
+        agora="2027-01-01T12:00:00-03:00",
+    )
+    assert res_dup["registros"] == []

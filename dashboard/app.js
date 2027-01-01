@@ -58,7 +58,7 @@
     metrica: "freq",
     token: 0,
     ultimosJogos: [],
-    painelAberto: false,
+    painelOverride: null,
     buscandoOnline: false,
     feedbackConferencia: null,
   };
@@ -113,10 +113,17 @@
     const ultimo = extras.length
       ? { n: extras[extras.length - 1].n, d: extras[extras.length - 1].d || (meta.ultimo && meta.ultimo.d) }
       : meta.ultimo;
+    const confirmacao = C.carregarConfirmacaoLocal(chave, ultimo && ultimo.n);
     const cache = estado.conferencias.get(chave);
     return C.avaliarAtualizacao(
       { chave, ...meta, ultimo },
-      cache ? { remoto: { ultimo: cache.ultimoRemoto, proximo: cache.proximoRemoto }, verificadoOnline: cache.ok } : {},
+      cache
+        ? {
+            remoto: { ultimo: cache.ultimoRemoto, proximo: cache.proximoRemoto },
+            verificadoOnline: cache.ok,
+            confirmacao,
+          }
+        : { confirmacao },
     );
   }
 
@@ -133,7 +140,7 @@
   async function abrir(chave) {
     const token = ++estado.token;
     estado.atual = chave;
-    estado.painelAberto = false;
+    estado.painelOverride = null;
     estado.feedbackConferencia = null;
     for (const b of $("#tabs").querySelectorAll("button")) {
       const ativo = b.dataset.chave === chave;
@@ -215,7 +222,8 @@
     $("#form-gerador").addEventListener("submit", (ev) => { ev.preventDefault(); gerarJogos(); });
     $("#copiar").addEventListener("click", copiarJogos);
     $("#btn-conferir").addEventListener("click", () => {
-      estado.painelAberto = !estado.painelAberto;
+      const painel = $("#painel-conferencia");
+      estado.painelOverride = painel && !painel.hidden ? false : true;
       if (estado.dados) renderConferencia(estado.dados);
     });
   }
@@ -415,11 +423,39 @@
     if (!C) return null;
     const confCache = estado.conferencias.get(d.chave);
     const temRemoto = confCache && (confCache.ultimoRemoto || confCache.proximoRemoto);
+    const confirmacao = C.carregarConfirmacaoLocal(d.chave, d.ultimo && d.ultimo.n);
     return C.avaliarAtualizacao(d, {
       remoto: temRemoto ? { ultimo: confCache.ultimoRemoto, proximo: confCache.proximoRemoto } : null,
       verificadoOnline: Boolean(confCache && confCache.ok),
       fonteOnline: confCache && confCache.fontes && confCache.fontes.length ? confCache.fontes.join(", ") : null,
+      confirmacao,
     });
+  }
+
+  function confirmarHistoricoAtual(d) {
+    if (!C || !d || !d.ultimo || !d.ultimo.n) return;
+    C.salvarConfirmacaoLocal(d.chave, {
+      n: d.ultimo.n,
+      d: d.ultimo.d,
+      confirmadoEm: C.agoraBrasilia().dataIso,
+    });
+    estado.painelOverride = true;
+    estado.feedbackConferencia = null;
+    const diag = diagnosticoAtual(d);
+    atualizarAlertaTab(d.chave, diag);
+    if (estado.atual === d.chave) renderConferencia(d);
+  }
+
+  function desfazerConfirmacaoHistorico(chave) {
+    if (!C) return;
+    C.limparConfirmacaoLocal(chave);
+    estado.feedbackConferencia = { tipo: "ok", texto: "Confirmação manual removida." };
+    const dados = estado.atual === chave ? estado.dados : estado.cache.get(chave);
+    if (dados) {
+      const diag = diagnosticoAtual(dados);
+      atualizarAlertaTab(chave, diag);
+      if (estado.atual === chave) renderConferencia(dados);
+    }
   }
 
   function aplicarNovosConcursos(chave, novos) {
@@ -434,6 +470,7 @@
     }
     const mesclados = [...porN.keys()].sort((a, b) => a - b).map((n) => porN.get(n));
     C.salvarExtrasLocais(chave, mesclados);
+    C.limparConfirmacaoLocal(chave);
     const atualizado = C.aplicarConcursosExtras(dadosBase, mesclados);
     estado.cache.set(chave, atualizado);
     const confCache = estado.conferencias.get(chave);
@@ -481,9 +518,10 @@
       if (estado.atual === chave) renderConferencia(estado.dados);
     }
 
+    const confirmacao = C.carregarConfirmacaoLocal(chave, dadosAlvo.ultimo && dadosAlvo.ultimo.n);
     let res = null;
     try {
-      res = await C.consultarFontesOnline(dadosAlvo, { forcarNoticias });
+      res = await C.consultarFontesOnline(dadosAlvo, { forcarNoticias, confirmacao });
       estado.conferencias.set(chave, { ...res, ts: Date.now() });
       atualizarAlertaTab(chave, res.diag);
     } catch (_) {
@@ -552,7 +590,7 @@
 
     if (diag.status === "atualizado") {
       selo.className = "selo-status ok";
-      selo.textContent = "✓ Último concurso confirmado";
+      selo.textContent = diag.confirmadoManualmente ? "✓ Histórico confirmado" : "✓ Último concurso confirmado";
     } else if (diag.status === "em_apuracao") {
       selo.className = "selo-status apuracao";
       selo.textContent = "⏳ Sorteio de hoje em apuração";
@@ -575,12 +613,16 @@
     if (diag.verificadoOnline && diag.fonteOnline) {
       partesDetalhe.push(`conferido online (${diag.fonteOnline})`);
     }
+    if (diag.confirmadoManualmente && diag.confirmadoEm) {
+      partesDetalhe.push(`confirmado manualmente em ${fmtData(diag.confirmadoEm)}`);
+    }
     if (d.contingencia) {
       partesDetalhe.push(`+${d.contingencia.quantidade} atualizado(s) localmente`);
     }
     detalhe.textContent = partesDetalhe.join(" · ");
 
-    const visivel = diag.status === "defasado" || Boolean(d.contingencia) || novosPendentes.length > 0 || estado.painelAberto;
+    const padraoVisivel = diag.status === "defasado" || Boolean(d.contingencia) || novosPendentes.length > 0;
+    const visivel = estado.painelOverride !== null ? estado.painelOverride : padraoVisivel;
     btnConferir.textContent = visivel
       ? "Ocultar conferência"
       : (diag.status === "defasado" ? "Atualizar números" : "Conferir / atualizar");
@@ -600,6 +642,26 @@
         el("span", { class: "sub", text: diag.mensagem }),
       ),
     );
+
+    if (diag.confirmadoManualmente) {
+      const btnDesfazer = el("button", {
+        id: "btn-desfazer-confirmacao",
+        type: "button",
+        class: "btn btn-sec",
+        text: "Desfazer confirmação",
+      });
+      btnDesfazer.addEventListener("click", () => desfazerConfirmacaoHistorico(d.chave));
+      painel.append(
+        el("div", { class: "conferencia-achados" },
+          el("div", { class: "conferencia-achado-linha" },
+            el("span", {
+              text: `Histórico #${fmt(d.ultimo.n)} (${fmtData(d.ultimo.d)}) confirmado manualmente como correto em ${fmtData(diag.confirmadoEm)}.`,
+            }),
+            btnDesfazer,
+          ),
+        ),
+      );
+    }
 
     if (d.contingencia) {
       const btnRestaurar = el("button", { type: "button", class: "btn btn-sec", text: "Restaurar base publicada" });
@@ -646,7 +708,19 @@
       text: estado.buscandoOnline ? "Buscando no Google / Notícias / API…" : "Buscar e atualizar números agora (Google / Notícias / API)",
     });
     btnBuscar.addEventListener("click", () => conferirOnline(d.chave, { silencioso: false, forcarNoticias: true }));
-    painel.append(el("div", { class: "conferencia-acoes" }, btnBuscar));
+    const acoes = el("div", { class: "conferencia-acoes" }, btnBuscar);
+    if (!diag.confirmadoManualmente && !diag.remotoSupera && !novosPendentes.length) {
+      const btnConfirmar = el("button", {
+        id: "btn-confirmar-historico",
+        type: "button",
+        class: "btn btn-sec btn-confirmar",
+        title: `Confirma o concurso #${fmt(d.ultimo.n)} como correto até o próximo sorteio`,
+        text: "✓ Confirmar que o histórico está correto",
+      });
+      btnConfirmar.addEventListener("click", () => confirmarHistoricoAtual(d));
+      acoes.append(btnConfirmar);
+    }
+    painel.append(acoes);
 
     if (estado.feedbackConferencia) {
       painel.append(
