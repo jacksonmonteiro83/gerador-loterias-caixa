@@ -46,6 +46,7 @@
   const MINUTOS_SEMANA = 21 * 60;
   const MINUTOS_DOMINGO = 11 * 60;
   const STORAGE_PREFIX = "loterias_contingencia_v1:";
+  const CONFIRM_PREFIX = "loterias_confirmacao_v1:";
 
   const MESES_PT = {
     jan: 1, janeiro: 1,
@@ -169,6 +170,7 @@
     const proximoFonte = (remoto && remoto.proximo) || (opcoes.proximo !== undefined ? opcoes.proximo : info && info.proximo) || null;
     const verificadoOnline = Boolean(opcoes.verificadoOnline);
     const fonteOnline = opcoes.fonteOnline || null;
+    const confirmacao = opcoes.confirmacao && typeof opcoes.confirmacao === "object" ? opcoes.confirmacao : null;
 
     if (!ultimoN || !dUltimo) {
       return {
@@ -181,6 +183,9 @@
         mensagem: "Sem data do último concurso para conferência.",
         verificadoOnline,
         fonteOnline,
+        confirmadoManualmente: false,
+        confirmadoEm: null,
+        remotoSupera: false,
       };
     }
 
@@ -261,26 +266,72 @@
         mensagem: `Defasado: o concurso #${remotoN} já foi divulgado (página exibindo #${ultimoN}).`,
         verificadoOnline,
         fonteOnline,
+        confirmadoManualmente: false,
+        confirmadoEm: null,
+        remotoSupera: true,
       };
     }
 
-    if (datasEsperadas.length) {
-      const sorteiosPendentes = datasEsperadas.length;
-      const diasDefasado = Math.max(1, diffDiasIso(hoje, datasEsperadas[0]));
+    const confEm = confirmacao && Number(confirmacao.n) === ultimoN ? parseDataIso(confirmacao.confirmadoEm) : null;
+    const confProx = confEm ? parseDataIso(confirmacao.proximoEsperado) : null;
+    let datasPendentes = datasEsperadas;
+    let emApuracaoAjustado = emApuracaoHoje;
+    let confirmacaoAplicada = false;
+
+    if (confEm) {
+      datasPendentes = datasEsperadas.filter((dt) => (confProx && confProx > confEm ? dt >= confProx : dt > confEm));
+      if (emApuracaoAjustado && (confProx && confProx > confEm ? hoje < confProx : hoje <= confEm)) {
+        emApuracaoAjustado = false;
+      }
+      if (!datasPendentes.length && !emApuracaoAjustado) {
+        confirmacaoAplicada = true;
+      }
+    }
+
+    if (confirmacaoAplicada) {
+      let dNextConf;
+      if (confProx && confProx >= hoje) dNextConf = confProx;
+      else if (dProx && dProx >= hoje) dNextConf = dProx;
+      else if (dUltimo >= hoje) dNextConf = proximoDiaSorteio(chave, dUltimo);
+      else dNextConf = proximoDiaSorteio(chave, confEm >= hoje ? confEm : hoje);
+
+      const proximoCalc = { n: (dProx && dProx >= hoje && nProx) ? nProx : (ultimoN + 1), d: dNextConf };
+      return {
+        status: "atualizado",
+        ehUltimo: true,
+        diasDefasado: 0,
+        sorteiosPendentes: 0,
+        datasEsperadas: [],
+        proximo: proximoCalc,
+        mensagem: `Histórico confirmado manualmente (#${ultimoN}, ${fmtBr(dUltimo)}) em ${fmtBr(confEm)}. Próximo sorteio previsto: ${fmtBr(proximoCalc.d)}.`,
+        verificadoOnline,
+        fonteOnline,
+        confirmadoManualmente: true,
+        confirmadoEm: confEm,
+        remotoSupera: false,
+      };
+    }
+
+    if (datasPendentes.length) {
+      const sorteiosPendentes = datasPendentes.length;
+      const diasDefasado = Math.max(1, diffDiasIso(hoje, datasPendentes[0]));
       return {
         status: "defasado",
         ehUltimo: false,
         diasDefasado,
         sorteiosPendentes,
-        datasEsperadas,
-        proximo: { n: ultimoN + 1, d: datasEsperadas[0] },
-        mensagem: `Defasado há ${diasDefasado} dia(s): ${sorteiosPendentes} sorteio(s) esperado(s) desde ${fmtBr(datasEsperadas[0])}.`,
+        datasEsperadas: datasPendentes,
+        proximo: { n: ultimoN + 1, d: datasPendentes[0] },
+        mensagem: `Defasado há ${diasDefasado} dia(s): ${sorteiosPendentes} sorteio(s) esperado(s) desde ${fmtBr(datasPendentes[0])}.`,
         verificadoOnline,
         fonteOnline,
+        confirmadoManualmente: false,
+        confirmadoEm: null,
+        remotoSupera: false,
       };
     }
 
-    if (emApuracaoHoje) {
+    if (emApuracaoAjustado) {
       const dNext = dProx && dProx >= hoje ? dProx : hoje;
       return {
         status: "em_apuracao",
@@ -292,6 +343,9 @@
         mensagem: `Sorteio de hoje (${fmtBr(dNext)}) em apuração; #${ultimoN} é o último resultado apurado.`,
         verificadoOnline,
         fonteOnline,
+        confirmadoManualmente: false,
+        confirmadoEm: null,
+        remotoSupera: false,
       };
     }
 
@@ -312,6 +366,9 @@
       mensagem: `Último concurso confirmado (#${ultimoN}, ${fmtBr(dUltimo)}). Próximo sorteio previsto: ${fmtBr(proximoCalc.d)}.`,
       verificadoOnline,
       fonteOnline,
+      confirmadoManualmente: false,
+      confirmadoEm: null,
+      remotoSupera: false,
     };
   }
 
@@ -411,7 +468,7 @@
   function extrairSorteioDeTexto(info, texto, opcoes = {}) {
     const limpo = limparHtml(texto);
     if (!limpo) return { erro: "Cole os números ou o trecho da notícia com o resultado." };
-    const atual = limpo.replace(/Pr[óo]ximo\s+concurso\s*\(\d+\)[^.]*\.?/gi, " ");
+    const atual = limpo.replace(/(?:o\s+)?pr[óo]xim[oa]\s+(?:concurso|sorteio)\b[^.!?\n]*[.!?\n]?/gi, " ");
     const nome = info.nome || NOMES_LOTERIA[info.chave] || info.chave;
     const nomeEsc = nome.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
     const nomeAscii = nome.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
@@ -432,9 +489,7 @@
       const rxEsp = new RegExp(`\\b(?:${esp}|${espMil})\\b`);
       if (!rxEsp.test(atual)) return { erro: `Concurso #${esp} não encontrado no texto.` };
       if (concurso != null && concurso !== esp) {
-        const primeiraPalavra = nome.split(/\s+/)[0];
-        const rxJunto = new RegExp(`${primeiraPalavra}.{0,40}\\b(?:${esp}|${espMil})\\b`, "i");
-        if (!rxJunto.test(atual)) return { erro: `Texto refere-se ao concurso #${concurso}, e não ao #${esp}.` };
+        return { erro: `Texto refere-se ao concurso #${concurso}, e não ao #${esp}.` };
       }
       concurso = esp;
     } else if (!concurso) {
@@ -587,13 +642,15 @@
 
   async function consultarFontesOnline(info, opcoes = {}) {
     const fetchImpl = opcoes.fetch || (typeof fetch === "function" ? fetch.bind(globalThis) : null);
+    const confirmacao = opcoes.confirmacao || null;
     if (!fetchImpl) {
-      const diag = avaliarAtualizacao(info, { agora: opcoes.agora });
+      const diag = avaliarAtualizacao(info, { agora: opcoes.agora, confirmacao });
       return { ok: false, ultimoRemoto: null, proximoRemoto: null, novosConcursos: [], fontes: [], diag };
     }
 
     const slug = SLUGS_API[info.chave];
     const ultimoLocalN = info.ultimo && info.ultimo.n ? Number(info.ultimo.n) : 0;
+    const hojeIso = agoraBrasilia(opcoes.agora).dataIso;
     const novosMap = new Map();
     const fontes = new Set();
     let ultimoRemoto = null;
@@ -633,18 +690,47 @@
       remoto: ultimoRemoto ? { ultimo: ultimoRemoto, proximo: proximoRemoto } : null,
       verificadoOnline: apiOk,
       fonteOnline: fontes.size ? [...fontes].join(", ") : null,
+      confirmacao,
     });
 
     if (opcoes.forcarNoticias || !apiOk || diagParcial.status === "defasado") {
       const maxBusca = Math.max(1, Math.min(3, diagParcial.sorteiosPendentes || 1));
       const baseN = novosMap.size ? Math.max(...novosMap.keys()) : ultimoLocalN;
+      const proximoEfetivo = proximoRemoto || info.proximo;
+      let prevZ = info.ultimo && Array.isArray(info.ultimo.z) ? info.ultimo.z.slice() : null;
+      let prevD = parseDataIso(info.ultimo && info.ultimo.d);
+      if (novosMap.size) {
+        const ultimoAceito = novosMap.get(baseN);
+        if (ultimoAceito) {
+          prevZ = Array.isArray(ultimoAceito.z) ? ultimoAceito.z.slice() : prevZ;
+          prevD = parseDataIso(ultimoAceito.d) || prevD;
+        }
+      }
       for (let i = 1; i <= maxBusca; i++) {
         const alvoN = baseN + i;
         if (novosMap.has(alvoN)) continue;
+        if (
+          proximoEfetivo &&
+          proximoEfetivo.d &&
+          parseDataIso(proximoEfetivo.d) > hojeIso &&
+          alvoN >= Number(proximoEfetivo.n)
+        ) {
+          break;
+        }
         const rssRes = await consultarRssNoticias(fetchImpl, info, alvoN, opcoes.agora);
         for (const f of rssRes.fontes) fontes.add(f);
         if (rssRes.registro) {
+          const candD = parseDataIso(rssRes.registro.d);
+          const mesmasDez =
+            prevZ &&
+            Array.isArray(rssRes.registro.z) &&
+            rssRes.registro.z.length === prevZ.length &&
+            rssRes.registro.z.every((v, idx) => v === prevZ[idx]);
+          if (mesmasDez && (!candD || !prevD || candD <= prevD)) break;
+          if (candD && prevD && candD < prevD) break;
           novosMap.set(alvoN, rssRes.registro);
+          prevZ = rssRes.registro.z.slice();
+          prevD = candD || prevD;
           if (!ultimoRemoto || alvoN > ultimoRemoto.n) ultimoRemoto = rssRes.registro;
         } else {
           break;
@@ -687,6 +773,7 @@
       remoto: ultimoRemoto ? { ultimo: ultimoRemoto, proximo: proximoRemoto } : null,
       verificadoOnline: fontes.size > 0,
       fonteOnline: fonteTexto,
+      confirmacao,
     });
 
     return {
@@ -933,6 +1020,53 @@
     } catch (_) {}
   }
 
+  function carregarConfirmacaoLocal(chave, ultimoAtualN) {
+    const ls = storageSeguro();
+    if (!ls) return null;
+    try {
+      const bruto = ls.getItem(`${CONFIRM_PREFIX}${chave}`);
+      if (!bruto) return null;
+      const obj = JSON.parse(bruto);
+      const n = obj && obj.n != null ? Number(obj.n) : NaN;
+      const confirmadoEm = obj ? parseDataIso(obj.confirmadoEm) : null;
+      if (!Number.isInteger(n) || !confirmadoEm || n !== Number(ultimoAtualN)) {
+        ls.removeItem(`${CONFIRM_PREFIX}${chave}`);
+        return null;
+      }
+      return {
+        n,
+        d: parseDataIso(obj.d) || obj.d || null,
+        confirmadoEm,
+        proximoEsperado: parseDataIso(obj.proximoEsperado) || null,
+      };
+    } catch (_) {
+      try { ls.removeItem(`${CONFIRM_PREFIX}${chave}`); } catch (__) {}
+      return null;
+    }
+  }
+
+  function salvarConfirmacaoLocal(chave, registro) {
+    const ls = storageSeguro();
+    if (!ls || !registro || !registro.n) return;
+    try {
+      const payload = {
+        n: Number(registro.n),
+        d: parseDataIso(registro.d) || registro.d || null,
+        confirmadoEm: parseDataIso(registro.confirmadoEm) || agoraBrasilia().dataIso,
+        proximoEsperado: parseDataIso(registro.proximoEsperado) || null,
+      };
+      ls.setItem(`${CONFIRM_PREFIX}${chave}`, JSON.stringify(payload));
+    } catch (_) {}
+  }
+
+  function limparConfirmacaoLocal(chave) {
+    const ls = storageSeguro();
+    if (!ls) return;
+    try {
+      ls.removeItem(`${CONFIRM_PREFIX}${chave}`);
+    } catch (_) {}
+  }
+
   return {
     DIAS_SORTEIO,
     SLUGS_API,
@@ -949,5 +1083,8 @@
     carregarExtrasLocais,
     salvarExtrasLocais,
     limparExtrasLocais,
+    carregarConfirmacaoLocal,
+    salvarConfirmacaoLocal,
+    limparConfirmacaoLocal,
   };
 });

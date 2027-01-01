@@ -161,3 +161,129 @@ test("linksBuscaNoticias gera links para Google, Google Notícias e portais", ()
   assert.ok(links[1].url.includes("news.google.com/search"));
   assert.ok(links.some((l) => l.url.includes("7189")));
 });
+
+test("avaliarAtualizacao: confirmação manual suprime defasagem até próximo sorteio e cede a remotoSupera", () => {
+  const q = {
+    ...quinaInfo(),
+    ultimo: { n: 7199, d: "2026-12-30", z: [10, 41, 58, 67, 68] },
+    proximo: null,
+  };
+  // Sem confirmação, 01/01/2027 acusa defasado por causa de 31/12/2026
+  const semConf = C.avaliarAtualizacao(q, { agora: "2027-01-01T12:00:00-03:00" });
+  assert.equal(semConf.status, "defasado");
+  assert.equal(semConf.confirmadoManualmente, false);
+
+  // Com confirmação feita em 01/01/2027 para #7199, fica atualizado
+  const conf = { n: 7199, d: "2026-12-30", confirmadoEm: "2027-01-01" };
+  const comConf = C.avaliarAtualizacao(q, { agora: "2027-01-01T12:00:00-03:00", confirmacao: conf });
+  assert.equal(comConf.status, "atualizado");
+  assert.equal(comConf.confirmadoManualmente, true);
+  assert.equal(comConf.confirmadoEm, "2027-01-01");
+
+  // Após o próximo sorteio regular (03/01/2027 domingo 23h) passar sem resultado, a confirmação expira
+  const expirou = C.avaliarAtualizacao(q, { agora: "2027-01-03T23:00:00-03:00", confirmacao: conf });
+  assert.equal(expirou.status, "defasado");
+  assert.equal(expirou.confirmadoManualmente, false);
+
+  // Se houver resultado remoto mais novo (#7200), remotoSupera prevalece
+  const remoto = C.avaliarAtualizacao(q, {
+    agora: "2027-01-01T12:00:00-03:00",
+    confirmacao: conf,
+    remoto: { ultimo: { n: 7200, d: "2027-01-01" } },
+  });
+  assert.equal(remoto.status, "defasado");
+  assert.equal(remoto.remotoSupera, true);
+  assert.equal(remoto.confirmadoManualmente, false);
+
+  // Confirmação de concurso antigo (#7198) é ignorada
+  const antiga = C.avaliarAtualizacao(q, {
+    agora: "2027-01-01T12:00:00-03:00",
+    confirmacao: { n: 7198, d: "2026-12-29", confirmadoEm: "2027-01-01" },
+  });
+  assert.equal(antiga.status, "defasado");
+  assert.equal(antiga.confirmadoManualmente, false);
+});
+
+test("confirmação local: salva, carrega, limpa ao avançar concurso e ao desfazer", () => {
+  const mapa = new Map();
+  const original = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (mapa.has(k) ? mapa.get(k) : null),
+    setItem: (k, v) => mapa.set(k, String(v)),
+    removeItem: (k) => mapa.delete(k),
+  };
+  try {
+    C.salvarConfirmacaoLocal("quina", { n: 7199, d: "2026-12-30", confirmadoEm: "2027-01-01" });
+    const lida = C.carregarConfirmacaoLocal("quina", 7199);
+    assert.deepEqual(lida, { n: 7199, d: "2026-12-30", confirmadoEm: "2027-01-01", proximoEsperado: null });
+
+    // Se o concurso mais recente avançou para #7200, invalida e remove automaticamente
+    assert.equal(C.carregarConfirmacaoLocal("quina", 7200), null);
+    assert.equal(mapa.size, 0);
+
+    C.salvarConfirmacaoLocal("quina", { n: 7199, d: "2026-12-30", confirmadoEm: "2027-01-01" });
+    C.limparConfirmacaoLocal("quina");
+    assert.equal(C.carregarConfirmacaoLocal("quina", 7199), null);
+  } finally {
+    if (original === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = original;
+  }
+});
+
+test("extrairSorteioDeTexto e consultarFontesOnline: não criam concurso #7200 fantasma da Quina", async () => {
+  const q = {
+    ...quinaInfo(),
+    ultimo: { n: 7199, d: "2026-12-30", z: [10, 41, 58, 67, 68] },
+    proximo: { n: 7200, d: "2027-01-04" },
+  };
+  const manchete =
+    "O concurso Quina 7199, realizado no dia 30/12/2026, trouxe os números 10, 41, 58, 67 e 68. " +
+    "As Loterias Caixa realizarão o próximo sorteio da Quina, de número 7200, no dia 04/01/2027.";
+  const r7200 = C.extrairSorteioDeTexto(q, manchete, { concursoEsperado: 7200 });
+  assert.ok(r7200.erro);
+  const r7199 = C.extrairSorteioDeTexto(q, manchete, { concursoEsperado: 7199 });
+  assert.equal(r7199.n, 7199);
+  assert.deepEqual(r7199.z, [10, 41, 58, 67, 68]);
+
+  // Próximo futuro impede sondagem de #7200 no RSS
+  const urls = [];
+  const resFut = await C.consultarFontesOnline(q, {
+    forcarNoticias: true,
+    agora: "2027-01-01T12:00:00-03:00",
+    fetch: async (url) => {
+      urls.push(url);
+      return { ok: false, status: 503 };
+    },
+  });
+  assert.equal(resFut.novosConcursos.length, 0);
+  assert.ok(!urls.some((u) => u.includes("rss2json")));
+
+  // Sem proximo, RSS retornando dezenas idênticas e mesma data do anterior é rejeitado
+  const resDup = await C.consultarFontesOnline(
+    { ...q, proximo: null },
+    {
+      forcarNoticias: true,
+      agora: "2027-01-01T12:00:00-03:00",
+      fetch: async (url) => {
+        if (url.includes("api.rss2json.com")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: "ok",
+              items: [
+                {
+                  title: "Quina 7200 (30/12/2026): 10 - 41 - 58 - 67 - 68",
+                  description: "Resultado da Quina concurso 7200 (30/12/2026): 10 - 41 - 58 - 67 - 68.",
+                  pubDate: "2026-12-30 22:00:00",
+                },
+              ],
+            }),
+          };
+        }
+        return { ok: false, status: 404 };
+      },
+    },
+  );
+  assert.equal(resDup.novosConcursos.length, 0);
+});
